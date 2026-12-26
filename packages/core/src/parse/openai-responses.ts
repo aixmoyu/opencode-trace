@@ -90,11 +90,14 @@ function extractInputMessages(input: unknown): Entry[] {
           }
           msgs.push(createMsgEntry(role, blocks));
         }
+      } else if (type === "reasoning" && Array.isArray(item.summary)) {
+        const summary = item.summary.filter(isRecord).map(p => p.text ?? "").join("");
+        if (summary) msgs.push(createMsgEntry("assistant", [createThinkingBlock(summary)]));
       } else if (type === "function_call") {
         msgs.push(
           createMsgEntry("assistant", [
             createToolCallBlock(
-              String(item.id ?? item.call_id ?? ""),
+              String(item.call_id ?? item.id ?? ""),
               String(item.name ?? ""),
               typeof item.arguments === "string"
                 ? item.arguments
@@ -191,7 +194,7 @@ export const openaiResponsesParser: Parser = {
             createToolDefinitionBlock(
               String(tool.name ?? tool.type ?? ""),
               typeof tool.description === "string" ? tool.description : null,
-              null,
+              tool.parameters ?? null,
             ),
           );
         }
@@ -250,7 +253,7 @@ export const openaiResponsesParser: Parser = {
           msgs.push(
             createMsgEntry("assistant", [
               createToolCallBlock(
-                String(item.id ?? item.call_id ?? ""),
+                String(item.call_id ?? item.id ?? ""),
                 String(item.name ?? ""),
                 typeof item.arguments === "string"
                   ? item.arguments

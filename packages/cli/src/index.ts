@@ -41,13 +41,14 @@ Commands:
                                   Show changes (all requests by default)
                                   -r: request range, e.g., "1:3" means [1,3)
                                       returns {req_id: delta, ...}
-  export <session-id> -t <type> -o <folder> [-r <range>] [--format json/xml]
+  export <session-id> -t <type> -o <path> [-r <range>] [--format json/xml]
                                   [--collapse sys,tool,msgs]
                                   [--collapse-blocks <types>]
                                   Export session data to folder
-                                  -t: metadata/conversation/changes/raw
+                                  -t: metadata/conversation/changes/raw/otlp
+                                      otlp: export OpenTelemetry GenAI spans as JSON
                                       raw: export original data as ZIP
-                                  -o: output folder path (required)
+                                  -o: output folder path for conversation/changes, file path otherwise
                                   -r: request range (not for raw)
                                   --collapse: top-level collapse (sys,tool,msgs)
                                   --collapse-blocks: block types (text,thinking,td,tc,tr,image,other)
@@ -75,15 +76,7 @@ async function main() {
   }
 
   if (command === "--help" || command === "-h") {
-    console.error("Usage: opencode-trace <command> [options]");
-    console.error("Commands:");
-    console.error("  enable [-g] [-l] [-s <id>] [-d global|local]  - Enable trace recording");
-    console.error("  disable [-g] [-l] [-s <id>]                    - Disable trace recording");
-    console.error("  status [-g] [-l] [-s <id>]                     - Show trace status");
-    console.error("  list                                            - List all sessions");
-    console.error("  viewer [options]                                - Start web viewer");
-    console.error("  show <type> <session>                           - Show trace data");
-    console.error("  export <type> <session>                         - Export trace data");
+    help();
     process.exit(0);
   }
 

@@ -43,7 +43,10 @@ describe("ImportModal", () => {
 
   it("shows success status and emits imported after successful upload", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      mockResponse({ imported: 3 }),
+      mockResponse({
+        status: "success",
+        importedSessions: Array(3).fill({ sessionId: "sess-1" }),
+      }),
     );
     const wrapper = mountModal();
     const file = new File(["zip-content"], "session.zip", {
@@ -56,6 +59,7 @@ describe("ImportModal", () => {
     });
     await input.trigger("change");
     await flushPromises();
+    expect(wrapper.emitted("imported")).toEqual([[3]]);
     expect(wrapper.find(".status-msg").text()).toContain("Imported 3");
     expect(wrapper.find(".status-msg").classes()).toContain("success");
   });
@@ -63,9 +67,18 @@ describe("ImportModal", () => {
   it("shows conflict panel when server reports conflicts", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       mockResponse({
+        status: "conflict",
         conflicts: [
-          { id: "sess-1", title: "First" },
-          { id: "sess-2", title: "Second" },
+          {
+            sessionId: "sess-1",
+            existing: { requestCount: 1 },
+            importing: { requestCount: 2 },
+          },
+          {
+            sessionId: "sess-2",
+            existing: { requestCount: 1 },
+            importing: { requestCount: 2 },
+          },
         ],
       }),
     );
@@ -81,6 +94,7 @@ describe("ImportModal", () => {
     await input.trigger("change");
     await flushPromises();
     expect(wrapper.find(".conflict-panel").exists()).toBe(true);
+    expect(wrapper.find(".conflict-id").text()).toBe("sess-1");
     expect(wrapper.findAll(".conflict-item")).toHaveLength(2);
     expect(wrapper.find(".status-msg").classes()).toContain("warning");
   });
@@ -90,10 +104,22 @@ describe("ImportModal", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         mockResponse({
-          conflicts: [{ id: "sess-1", title: "First" }],
+          status: "conflict",
+          conflicts: [
+            {
+              sessionId: "sess-1",
+              existing: { requestCount: 1 },
+              importing: { requestCount: 2 },
+            },
+          ],
         }),
       )
-      .mockResolvedValueOnce(mockResponse({ imported: 1 }));
+      .mockResolvedValueOnce(
+        mockResponse({
+          status: "success",
+          importedSessions: Array(1).fill({ sessionId: "sess-1" }),
+        }),
+      );
     const wrapper = mountModal();
     const file = new File(["zip-content"], "session.zip", {
       type: "application/zip",
@@ -118,10 +144,22 @@ describe("ImportModal", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         mockResponse({
-          conflicts: [{ id: "sess-1", title: "First" }],
+          status: "conflict",
+          conflicts: [
+            {
+              sessionId: "sess-1",
+              existing: { requestCount: 1 },
+              importing: { requestCount: 2 },
+            },
+          ],
         }),
       )
-      .mockResolvedValueOnce(mockResponse({ imported: 0 }));
+      .mockResolvedValueOnce(
+        mockResponse({
+          status: "success",
+          importedSessions: Array(0).fill({ sessionId: "sess-1" }),
+        }),
+      );
     const wrapper = mountModal();
     const file = new File(["zip-content"], "session.zip", {
       type: "application/zip",
@@ -138,6 +176,8 @@ describe("ImportModal", () => {
     const secondCall = fetchSpy.mock.calls[1];
     const body = secondCall[1]?.body as FormData;
     expect(body.get("conflictStrategy")).toBe("skip");
+    expect(wrapper.emitted("imported")).toEqual([[0]]);
+    expect(wrapper.text()).toContain("All sessions skipped");
   });
 
   it("shows error status on upload failure", async () => {

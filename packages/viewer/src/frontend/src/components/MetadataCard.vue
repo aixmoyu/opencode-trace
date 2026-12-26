@@ -99,6 +99,12 @@ defineProps<{
   letter-spacing: 0.5px;
 }
 
+.stat-item, .stat-val {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .stat-row-inline {
   display: flex;
   gap: 12px;

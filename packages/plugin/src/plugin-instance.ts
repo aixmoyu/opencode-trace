@@ -1,7 +1,16 @@
 import { AsyncWriteQueue, TimelineEntry } from "./write-queue.js";
 import { FallbackReconciler } from "./fallback-reconciler.js";
 import { redactHeaders } from "./redact.js";
-import { sanitizePath, parse, logger } from "@opencode-trace/core";
+import { reserve, release } from "./reservation.js";
+import {
+  getTraceDir,
+  format,
+  store,
+  safeRename,
+  sanitizePath,
+  parse,
+  logger,
+} from "@opencode-trace/core";
 import { ConfigManager, initConfigManager } from "@opencode-trace/core/state";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -17,20 +26,50 @@ export type TraceScope = "global" | "local" | "session";
 export type StorageLocation = "global" | "local";
 
 export interface ScopeStatus {
+  globalError?: string;
+  localError?: string;
   globalEnabled: boolean;
   localEnabled: boolean;
   sessionEnabled: boolean | null;
   effectiveEnabled: boolean;
-  storageLocation: StorageLocation;
+  storageLocation: StorageLocation | "split";
   globalDir: string;
   localDir: string;
 }
 
+interface Latency {
+  requestSentAt: number;
+  firstTokenAt: number | null;
+  lastTokenAt: number | null;
+  captureWarning?: string;
+}
+
+interface RequestMeta {
+  generation?: string;
+  session: string;
+  seq: number;
+  requestSentAt: number;
+  requestAt: string;
+  isStream: boolean;
+  purpose: string;
+  traceReq: TraceRequest;
+  traceDir: string;
+}
+
 export class TracePlugin {
+  private pending = new Set<Promise<void>>();
+  private runningTools = new Map<string, {
+    name: string;
+    start: number;
+    callId: string;
+    parentSpanId?: string;
+    wrapper?: string;
+    root: string;
+    generation: string;
+  }>();
   private origFetch: typeof fetch;
-  private ids: Map<string, number> = new Map();
   private writeQueue: AsyncWriteQueue;
-  private reconciler: FallbackReconciler;
+  private reconcilers: FallbackReconciler[];
   private reconcilerStarted: boolean = false;
   private interceptorInstalled: boolean = false;
   private globalDir: string;
@@ -42,18 +81,20 @@ export class TracePlugin {
     if (!config.localDir) {
       throw new TypeError("TracerConfig.localDir is required");
     }
-    this.globalDir = config.globalDir ?? join(homedir(), ".opencode-trace");
+    this.globalDir = config.globalDir ?? getTraceDir(homedir());
     this.localDir = config.localDir;
     this.origFetch = globalThis.fetch;
     this.writeQueue = new AsyncWriteQueue(this.globalDir);
-    this.reconciler = new FallbackReconciler(this.globalDir);
+    this.reconcilers = [...new Set([this.globalDir, this.localDir])].map(
+      (dir) => new FallbackReconciler(dir),
+    );
   }
 
   async initStateManager(): Promise<void> {
     this.globalConfigManager = await initConfigManager(this.globalDir);
     this.localConfigManager = await initConfigManager(this.localDir);
     if (!this.reconcilerStarted) {
-      await this.reconciler.start();
+      await Promise.all(this.reconcilers.map((r) => r.start()));
       this.reconcilerStarted = true;
     }
   }
@@ -70,29 +111,137 @@ export class TracePlugin {
     return this.localConfigManager;
   }
 
+  recordedLocation(sessionId: string) {
+    return store.sessionStorage(sessionId, this.globalDir, this.localDir);
+  }
+
+  private preferredStorage(sessionId?: string): StorageLocation {
+    const sessionPref =
+      sessionId &&
+      this.globalConfigManager?.getSessionStoragePreference(sessionId);
+    return (
+      sessionPref ||
+      this.globalConfigManager?.getStoragePreference() ||
+      "global"
+    );
+  }
+
   resolveTraceDir(sessionId?: string): string {
-    if (sessionId && this.globalConfigManager) {
-      const sessionPref = this.globalConfigManager.getSessionStoragePreference(sessionId);
-      if (sessionPref === "local") return this.localDir;
-      if (sessionPref === "global") return this.globalDir;
-    }
+    this.globalConfigManager?.reloadConfig();
+    const storage =
+      (sessionId && this.recordedLocation(sessionId)) ||
+      this.preferredStorage(sessionId);
+    return storage === "local" ? this.localDir : this.globalDir;
+  }
 
-    if (this.globalConfigManager) {
-      const globalPref = this.globalConfigManager.getStoragePreference();
-      if (globalPref === "local") return this.localDir;
-    }
+  // Selection and reservation must be a single operation across hosts. The
+  // pending record itself pins storage until a JSON or fallback takes over.
+  private reserveRequest(session: string, auxiliary: boolean) {
+    return store.withStorageLocks([this.globalDir, this.localDir], () => {
+      const location = this.recordedLocation(session);
+      if (location === "split") throw new Error("Trace records exist in both directories");
+      const traceDir = (location ?? this.preferredStorage(session)) === "local" ? this.localDir : this.globalDir;
+      const seq = reserve(traceDir, session);
+      if (!auxiliary) return { traceDir, seq };
+      const dir = join(traceDir, session);
+      try {
+        const generation = store.sessionGeneration(dir, true);
+        if (!generation) throw new Error("Cannot verify trace session");
+        return { traceDir, seq, generation };
+      } catch (error) {
+        release(dir, seq);
+        throw error;
+      }
+    });
+  }
 
-    return this.globalDir;
+  // Auxiliary responses may arrive after the model execution has ended.
+  // Reclaim the original slot only in the original recording.
+  async resumeAuxiliary(meta: RequestMeta, generation: string) {
+    return store.withStorageLocks([this.globalDir, this.localDir], () => {
+      const { traceDir, session, seq } = meta;
+      const location = this.recordedLocation(session);
+      if (location === "split" || (location && (location === "local" ? this.localDir : this.globalDir) !== traceDir)) return false;
+      if (store.sessionGeneration(join(traceDir, session)) !== generation) return false;
+      meta.seq = reserve(traceDir, session, seq);
+      return true;
+    });
+  }
+
+  async beginTool(session: string, callId: string, name: string, messageId?: string, codeMode = false) {
+    if (!session || session === "fallback" || !/^[a-zA-Z0-9_-]{1,256}$/.test(session) || !callId || !name) return;
+    const key = JSON.stringify([session, messageId, callId]);
+    this.runningTools.delete(key);
+    try {
+      if (!this.shouldRecord(session)) return;
+      const start = Date.now();
+      const recording = await store.withStorageLocks([this.globalDir, this.localDir], () => {
+        const location = this.recordedLocation(session);
+        if (!location || location === "split") return;
+        const root = location === "local" ? this.localDir : this.globalDir;
+        const generation = store.sessionGeneration(join(root, session), true);
+        return generation ? { root, generation } : undefined;
+      });
+      if (!recording) return;
+      // V1 may omit the after hook on interruption. Bound unfinished entries.
+      if (this.runningTools.size >= 4096) this.runningTools.delete(this.runningTools.keys().next().value!);
+      // V2 identifies a Code Mode subcall by message, not by the HTTP
+      // provider's call ID. Do not guess between concurrent execute wrappers.
+      const group = messageId && session + ":" + messageId;
+      const parents = group && codeMode
+        ? [...this.runningTools.values()].filter(t => t.wrapper === group && t.generation === recording.generation)
+        : [];
+      this.runningTools.set(key, {
+        name, callId, start, ...recording,
+        wrapper: name === "execute" && !codeMode ? group : undefined,
+        parentSpanId: parents.length === 1 ? format.toolSpanId(session, parents[0]) : undefined,
+      });
+    } catch (error) {
+      logger.warn("Trace tool start failed", { error: String(error) });
+    }
+  }
+
+  async endTool(session: string, callId: string, failed = false, end = Date.now(), messageId?: string) {
+    const key = JSON.stringify([session, messageId, callId]);
+    const tool = this.runningTools.get(key);
+    if (!tool) return;
+    this.runningTools.delete(key);
+    try {
+      if (!Number.isSafeInteger(end) || end < tool.start || !this.shouldRecord(session)) return;
+      await store.withStorageLocks([this.globalDir, this.localDir], () => {
+        const location = this.recordedLocation(session);
+        if (!location || location === "split") return;
+        const root = location === "local" ? this.localDir : this.globalDir;
+        if (root !== tool.root || store.sessionGeneration(join(root, session)) !== tool.generation) return;
+        store.appendToolExecution(session, root, {
+          name: tool.name, start: tool.start, callId, end, failed,
+        }, tool.parentSpanId);
+      });
+    } catch (error) {
+      logger.warn("Trace tool completion failed", { error: String(error) });
+    }
+  }
+
+  managerForDir(dir: string) {
+    return dir === this.localDir
+      ? this.localConfigManager
+      : this.globalConfigManager;
   }
 
   shouldRecord(sessionId?: string): boolean {
     if (!this.globalConfigManager) return true;
+    this.globalConfigManager.reloadConfig();
+    this.localConfigManager?.reloadConfig();
 
-    const globalEnabled = this.globalConfigManager.getGlobalState("global_trace_enabled") === "true";
+    const globalEnabled =
+      this.globalConfigManager.getGlobalState("global_trace_enabled") ===
+      "true";
     if (globalEnabled) return true;
 
     if (this.localConfigManager) {
-      const localEnabled = this.localConfigManager.getGlobalState("global_trace_enabled") === "true";
+      const localEnabled =
+        this.localConfigManager.getGlobalState("global_trace_enabled") ===
+        "true";
       if (localEnabled) return true;
     }
 
@@ -102,28 +251,33 @@ export class TracePlugin {
   }
 
   getScopeStatus(sessionId?: string): ScopeStatus {
+    const effectiveEnabled = this.shouldRecord(sessionId);
     const globalEnabled = this.globalConfigManager
-      ? this.globalConfigManager.getGlobalState("global_trace_enabled") === "true"
+      ? this.globalConfigManager.getGlobalState("global_trace_enabled") ===
+        "true"
       : false;
 
     const localEnabled = this.localConfigManager
-      ? this.localConfigManager.getGlobalState("global_trace_enabled") === "true"
+      ? this.localConfigManager.getGlobalState("global_trace_enabled") ===
+        "true"
       : false;
 
-    const sessionEnabled = sessionId && this.globalConfigManager
-      ? this.globalConfigManager.getSessionEnabled(sessionId)
-      : null;
+    const sessionEnabled =
+      sessionId && this.globalConfigManager
+        ? this.globalConfigManager.getSessionEnabled(sessionId)
+        : null;
 
-    const effectiveEnabled = this.shouldRecord(sessionId);
-
-    const traceDir = this.resolveTraceDir(sessionId);
-    const storageLocation: StorageLocation = traceDir === this.localDir ? "local" : "global";
+    const storageLocation =
+      (sessionId && this.recordedLocation(sessionId)) ||
+      this.preferredStorage(sessionId);
 
     return {
       globalEnabled,
       localEnabled,
+      globalError: this.globalConfigManager?.configError,
+      localError: this.localConfigManager?.configError,
       sessionEnabled,
-      effectiveEnabled,
+      effectiveEnabled: effectiveEnabled && storageLocation !== "split",
       storageLocation,
       globalDir: this.globalDir,
       localDir: this.localDir,
@@ -168,30 +322,48 @@ export class TracePlugin {
         null,
         error,
       );
-      await this.writeQueue.enqueue(meta.session, meta.seq, record, timelineEntry, meta.traceDir);
+      await this.writeQueue.enqueue(
+        meta.session,
+        meta.seq,
+        record,
+        timelineEntry,
+        meta.traceDir,
+      );
       this.writeParsedCacheAsync(meta.session, meta.seq, record, meta.traceDir);
       throw err;
     }
 
-    let latencyMeta:
-      | {
-          requestSentAt: number;
-          firstTokenAt: number | null;
-          lastTokenAt: number | null;
+    return this.captureResponse(meta, res);
+  }
+
+  async captureResponse(meta: RequestMeta, res: Response): Promise<Response> {
+    const contentType = res.headers
+      .get("content-type")
+      ?.split(";")[0]
+      .trim()
+      .toLowerCase();
+    const stream =
+      !!res.body &&
+      (contentType === "text/event-stream" || (!contentType && meta.isStream));
+    const latencyMeta: Latency | undefined = stream
+      ? {
+          requestSentAt: meta.requestSentAt,
+          firstTokenAt: null,
+          lastTokenAt: null,
         }
-      | undefined;
-    if (meta.isStream && res.body) {
+      : undefined;
+    if (latencyMeta) {
       res = await this.wrapStreamResponse(
         res,
         meta.requestSentAt,
         meta.session,
         meta.seq,
         meta.traceDir,
+        latencyMeta,
       );
-      latencyMeta = (res as any).__latencyMeta;
     }
 
-    void this.recordResponse(
+    const pending = this.recordResponse(
       meta.session,
       meta.seq,
       meta.purpose,
@@ -202,6 +374,8 @@ export class TracePlugin {
       meta.traceDir,
     );
 
+    this.pending.add(pending);
+    void pending.finally(() => this.pending.delete(pending));
     return res;
   }
 
@@ -253,52 +427,46 @@ export class TracePlugin {
     }
   }
 
-  private async captureRequestMeta(
+  async captureRequestMeta(
     req: Request,
-  ): Promise<{
-    session: string;
-    seq: number;
-    requestSentAt: number;
-    requestAt: string;
-    reqBody: unknown;
-    isStream: boolean;
-    purpose: string;
-    traceReq: TraceRequest;
-    traceDir: string;
-  } | null> {
-    const session = this.getSessionId(req);
-    if (session === undefined) return null;
+    session = this.getSessionId(req),
+    kind?: string,
+  ): Promise<RequestMeta | null> {
+    if (!session || !/^[a-zA-Z0-9_-]{1,256}$/.test(session)) return null;
 
     if (!this.shouldRecord(session)) return null;
 
-    const traceDir = this.resolveTraceDir(session);
-
-    const seq = (this.ids.get(session) ?? 0) + 1;
-    this.ids.set(session, seq);
+    let traceDir: string;
+    let seq: number;
+    let generation: string | undefined;
+    try {
+      ({ traceDir, seq, generation } = await this.reserveRequest(session, kind === "title" || kind === "generate"));
+    } catch (error) {
+      logger.warn("Unable to reserve a trace record", { error: String(error) });
+      return null;
+    }
 
     const requestSentAt = performance.now();
     const requestAt = new Date().toISOString();
 
-    const reqBodyText = await req
-      .clone()
-      .text()
-      .catch((err) => {
-        logger.error("Failed to clone request body", {
-          url: req.url,
-          error: String(err),
-        });
-        return "";
+    let reqBodyText = "";
+    try {
+      reqBodyText = await req.clone().text();
+    } catch (err) {
+      logger.error("Failed to clone request body", {
+        url: req.url,
+        error: String(err),
       });
+    }
     const reqBody = this.parseBody(reqBodyText);
 
-    let isStream = false;
-    try {
-      isStream = JSON.parse(reqBodyText ?? "{}")?.stream === true;
-    } catch {
-      isStream = false;
-    }
+    const isStream =
+      typeof reqBody === "object" &&
+      reqBody !== null &&
+      "stream" in reqBody &&
+      reqBody.stream === true;
 
-    const purpose = this.classifyPurpose(reqBody);
+    const purpose = kind ?? this.classifyPurpose(reqBody);
 
     const traceReq = {
       method: req.method,
@@ -310,9 +478,9 @@ export class TracePlugin {
     return {
       session,
       seq,
+      generation,
       requestSentAt,
       requestAt,
-      reqBody,
       isStream,
       purpose,
       traceReq,
@@ -326,62 +494,77 @@ export class TracePlugin {
     session: string,
     seq: number,
     traceDir: string,
+    latency: Latency = { requestSentAt, firstTokenAt: null, lastTokenAt: null },
   ): Promise<Response> {
-    const latencyMeta: {
-      requestSentAt: number;
-      firstTokenAt: number | null;
-      lastTokenAt: number | null;
-    } = { requestSentAt, firstTokenAt: null, lastTokenAt: null };
-
-    const sessionDir = join(traceDir, session);
-    const sseTmpPath = join(sessionDir, `${seq}.sse.tmp`);
-    const sseFinalPath = join(sessionDir, `${seq}.sse`);
-    await fs.mkdir(sessionDir, { recursive: true });
-    const fileHandle = await fs.open(sseTmpPath, "w");
-    let bytesWritten = 0;
-
-    const transform = new TransformStream<Uint8Array, Uint8Array>({
-      async transform(chunk, controller) {
-        if (latencyMeta.firstTokenAt === null) {
-          latencyMeta.firstTokenAt = performance.now();
-        }
+    const dir = join(traceDir, session);
+    const tmp = join(dir, seq + ".sse.tmp");
+    const final = join(dir, seq + ".sse");
+    const warn = (message: string, error: unknown) => {
+      latency.captureWarning = message;
+      logger.error(message, { seq, error: String(error) });
+    };
+    let file: Awaited<ReturnType<typeof fs.open>>;
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      file = await fs.open(tmp, "wx");
+    } catch (error) {
+      warn("Failed to open SSE file", error);
+      return res;
+    }
+    const reader = res.body!.getReader();
+    let closed = false;
+    let bytes = 0;
+    async function finish(success: boolean) {
+      if (closed) return;
+      closed = true;
+      try {
+        await file.close();
+        if (success && bytes && !latency.captureWarning)
+          await safeRename(tmp, final);
+      } catch (error) {
+        warn("Failed to finalize SSE file", error);
+      } finally {
+        await fs.unlink(tmp).catch(() => {});
+      }
+    }
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
         try {
-          await fileHandle.write(chunk);
-          bytesWritten += chunk.byteLength;
-        } catch (err) {
-          logger.error("Failed to write SSE chunk", {
-            seq,
-            error: String(err),
-          });
-        }
-        controller.enqueue(chunk);
-      },
-      async flush() {
-        latencyMeta.lastTokenAt = performance.now();
-        try {
-          await fileHandle.close();
-          if (bytesWritten > 0) {
-            await fs.rename(sseTmpPath, sseFinalPath);
-          } else {
-            await fs.unlink(sseTmpPath).catch(() => {});
+          const { done, value } = await reader.read();
+          if (done) {
+            latency.lastTokenAt = performance.now();
+            await finish(true);
+            controller.close();
+            return;
           }
-        } catch (err) {
-          logger.error("Failed to finalize SSE file", {
-            seq,
-            error: String(err),
-          });
+          latency.firstTokenAt ??= performance.now();
+          if (!latency.captureWarning) {
+            try {
+              const result = await file.write(value);
+              if (result.bytesWritten !== value.byteLength)
+                throw new Error("Incomplete SSE write");
+              bytes += value.byteLength;
+            } catch (error) {
+              warn("Failed to write SSE chunk", error);
+            }
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          await finish(false);
+          controller.error(error);
         }
+      },
+      async cancel(reason) {
+        await finish(false);
+        await reader.cancel(reason);
       },
     });
-
-    const wrappedBody = res.body!.pipeThrough(transform);
-    const wrappedRes = new Response(wrappedBody, {
+    const wrapped = new Response(body, {
       status: res.status,
       statusText: res.statusText,
       headers: res.headers,
     });
-    (wrappedRes as any).__latencyMeta = latencyMeta;
-    return wrappedRes;
+    return Object.assign(wrapped, { __latencyMeta: latency });
   }
 
   private async recordResponse(
@@ -391,11 +574,7 @@ export class TracePlugin {
     requestAt: string,
     traceReq: TraceRequest,
     res: Response,
-    latencyMeta?: {
-      requestSentAt: number;
-      firstTokenAt?: number | null;
-      lastTokenAt?: number | null;
-    },
+    latencyMeta?: Latency,
     traceDir?: string,
   ): Promise<void> {
     const dir = traceDir ?? this.globalDir;
@@ -424,6 +603,8 @@ export class TracePlugin {
         null,
         normalizedLatency,
       );
+      if (latencyMeta?.captureWarning)
+        record.captureWarning = latencyMeta.captureWarning;
       const timelineEntry = this.buildTimelineEntry(
         session,
         seq,
@@ -456,6 +637,8 @@ export class TracePlugin {
         error,
         normalizedLatency,
       );
+      if (latencyMeta?.captureWarning)
+        record.captureWarning = latencyMeta.captureWarning;
       const timelineEntry = this.buildTimelineEntry(
         session,
         seq,
@@ -489,21 +672,35 @@ export class TracePlugin {
     let inputTokens: number | null = null;
     let outputTokens: number | null = null;
 
-    if (traceRes?.body && typeof traceRes.body === "object" && traceRes.body !== null) {
+    if (
+      traceRes?.body &&
+      typeof traceRes.body === "object" &&
+      traceRes.body !== null
+    ) {
       const body = traceRes.body as Record<string, unknown>;
       if (typeof body.model === "string") model = body.model;
       if (body.usage && typeof body.usage === "object") {
         const usage = body.usage as Record<string, unknown>;
-        if (typeof usage.input_tokens === "number") inputTokens = usage.input_tokens;
-        if (typeof usage.output_tokens === "number") outputTokens = usage.output_tokens;
-        if (typeof usage.prompt_tokens === "number") inputTokens = usage.prompt_tokens;
-        if (typeof usage.completion_tokens === "number") outputTokens = usage.completion_tokens;
+        if (typeof usage.input_tokens === "number")
+          inputTokens = usage.input_tokens;
+        if (typeof usage.output_tokens === "number")
+          outputTokens = usage.output_tokens;
+        if (typeof usage.prompt_tokens === "number")
+          inputTokens = usage.prompt_tokens;
+        if (typeof usage.completion_tokens === "number")
+          outputTokens = usage.completion_tokens;
       }
     }
 
-    if (traceReq.url.includes("openai.com") || traceReq.url.includes("api.openai")) {
+    if (
+      traceReq.url.includes("openai.com") ||
+      traceReq.url.includes("api.openai")
+    ) {
       provider = "openai";
-    } else if (traceReq.url.includes("anthropic.com") || traceReq.url.includes("api.anthropic")) {
+    } else if (
+      traceReq.url.includes("anthropic.com") ||
+      traceReq.url.includes("api.anthropic")
+    ) {
       provider = "anthropic";
     }
 
@@ -558,29 +755,42 @@ export class TracePlugin {
     };
   }
 
-  private writeParsedCacheAsync(session: string, seq: number, record: TraceRecord, traceDir?: string): void {
-    setImmediate(() => {
-      try {
-        const parsed = parse.detectAndParse(record as Parameters<typeof parse.detectAndParse>[0]);
-        this.writeQueue.writeParsedCache(session, seq, {
+  private writeParsedCacheAsync(
+    session: string,
+    seq: number,
+    record: TraceRecord,
+    traceDir?: string,
+  ): void {
+    try {
+      const parsed = parse.detectAndParse(
+        record as Parameters<typeof parse.detectAndParse>[0],
+      );
+      this.writeQueue.writeParsedCache(
+        session,
+        seq,
+        {
           ...(parsed as unknown as Record<string, unknown>),
           _pcv: parse.PARSED_CACHE_VERSION,
-        }, traceDir);
-      } catch {
-        // fail silently — parsed cache is optional
-      }
-    });
+        },
+        traceDir,
+      );
+    } catch {
+      // fail silently — parsed cache is optional
+    }
   }
 
   async flush(): Promise<void> {
+    await Promise.allSettled(this.pending);
     await this.writeQueue.flush();
-    await this.reconciler.reconcile();
+    await Promise.all(this.reconcilers.map((r) => r.reconcile()));
   }
 
   async stop(): Promise<void> {
+    this.runningTools.clear();
+    await Promise.allSettled(this.pending);
     await this.writeQueue.close();
     if (this.reconcilerStarted) {
-      await this.reconciler.stop();
+      await Promise.all(this.reconcilers.map((r) => r.stop()));
       this.reconcilerStarted = false;
     }
     this.uninstallInterceptor();
@@ -599,7 +809,8 @@ export class TracePlugin {
   installInterceptor(): void {
     if (this.interceptorInstalled) return;
     this.origFetch = globalThis.fetch;
-    globalThis.fetch = async (input, init) => this.tracedFetch(input, init, this.origFetch);
+    globalThis.fetch = async (input, init) =>
+      this.tracedFetch(input, init, this.origFetch);
     this.interceptorInstalled = true;
   }
 

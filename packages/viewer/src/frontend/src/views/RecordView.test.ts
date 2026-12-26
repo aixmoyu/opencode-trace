@@ -64,9 +64,39 @@ describe("RecordView", () => {
     vi.restoreAllMocks();
   });
 
+  it("ignores old responses on record and session changes and shows transport failures", async () => {
+    let finish!: (res: Response) => void;
+    const old = new Promise<Response>(resolve => { finish = resolve; });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith("/parsed")) return mockResponse(baseParsed);
+      if (url.endsWith("/timeline")) return mockResponse(baseTimeline);
+      if (url.endsWith("/records/3")) return old;
+      if (url.endsWith("/records/7")) return mockResponse({
+        ...baseRecord, purpose: "compaction", response: null,
+        error: { message: "Connection timed out" },
+      });
+      return mockResponse({ session: { title: url.includes("new-session") ? "New session" : "Old session" } });
+    });
+    const wrapper = mount(RecordView, { global: { stubs: { RouterLink: true } }, props: { sessionId: "old-session", recordId: "3" } });
+    await wrapper.setProps({ recordId: "7" });
+    await flushPromises();
+    expect(wrapper.text()).toContain("COMPACTION");
+    await wrapper.setProps({ sessionId: "new-session" });
+    await flushPromises();
+    finish(mockResponse({ ...baseRecord, id: 3 }));
+    await flushPromises();
+    expect(wrapper.text()).toContain("New session");
+    expect(wrapper.text()).toContain("COMPACTION");
+    await wrapper.findAll(".view-toggle button").at(-1)!.trigger("click");
+    expect(wrapper.text()).toContain("Connection timed out");
+    expect(wrapper.text()).not.toContain("No response data");
+  });
+
   it("renders loading state initially", () => {
     vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
     const wrapper = mount(RecordView, {
+      global: { stubs: { RouterLink: true } },
       props: { sessionId: "sess-1", recordId: "7" },
     });
     expect(wrapper.find(".loading").exists()).toBe(true);
@@ -78,6 +108,7 @@ describe("RecordView", () => {
       mockResponse({ error: "boom" }, 500),
     );
     const wrapper = mount(RecordView, {
+      global: { stubs: { RouterLink: true } },
       props: { sessionId: "sess-1", recordId: "7" },
     });
     await flushPromises();
@@ -88,6 +119,7 @@ describe("RecordView", () => {
   it("renders the record metadata and changes by default", async () => {
     setFetchResponses(baseRecord, baseParsed, baseTimeline, baseSession);
     const wrapper = mount(RecordView, {
+      global: { stubs: { RouterLink: true } },
       props: { sessionId: "sess-1", recordId: "7" },
     });
     await flushPromises();
@@ -100,6 +132,7 @@ describe("RecordView", () => {
   it("switches the view mode when toggle buttons are clicked", async () => {
     setFetchResponses(baseRecord, baseParsed, baseTimeline, baseSession);
     const wrapper = mount(RecordView, {
+      global: { stubs: { RouterLink: true } },
       props: { sessionId: "sess-1", recordId: "7" },
     });
     await flushPromises();
@@ -126,6 +159,7 @@ describe("RecordView", () => {
       session: {},
     });
     const wrapper = mount(RecordView, {
+      global: { stubs: { RouterLink: true } },
       props: { sessionId: "only-id", recordId: "7" },
     });
     await flushPromises();

@@ -352,7 +352,7 @@ describe("cmdShow - changes", () => {
     expect(Object.keys(parsed).sort()).toEqual(["1", "2", "3"]);
   });
 
-  it("filters changes with -r 2 (range from 2 to last, upper-exclusive)", async () => {
+  it("filters changes with -r 2 (range from 2 through the last request)", async () => {
     const records = [makeRecord(1), makeRecord(2), makeRecord(3)];
     getSessionRecordsMock.mockReturnValue(records);
     buildSessionTimelineMock.mockReturnValue({
@@ -369,10 +369,7 @@ describe("cmdShow - changes", () => {
 
     const output = consoleLogSpy.mock.calls[0][0] as string;
     const parsed = JSON.parse(output);
-    // parseRange("2", lastReqId=3) => {start:2, end:3}; inRange:
-    //   reqId 2 -> true (2 >= 2 && 2 < 3)
-    //   reqId 3 -> false (3 >= 3)
-    expect(Object.keys(parsed)).toEqual(["2"]);
+    expect(Object.keys(parsed)).toEqual(["2", "3"]);
   });
 
   it("outputs deltas map as XML when --format xml is set", async () => {

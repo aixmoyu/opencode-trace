@@ -1,5 +1,7 @@
 import { ref, onMounted, onUnmounted, type Ref } from "vue";
 
+export const traceRevision = ref(0);
+
 export interface SSEEvent {
   type: string;
   data: unknown;
@@ -26,10 +28,7 @@ export function useSSE(): {
 
   onMounted(() => {
     try {
-      const url = window.__TRACE_API_KEY__
-        ? `/api/events?key=${encodeURIComponent(window.__TRACE_API_KEY__)}`
-        : "/api/events";
-      eventSource = new EventSource(url);
+      eventSource = new EventSource("/api/events");
 
       eventSource.onopen = () => {
         connected.value = true;
@@ -38,6 +37,8 @@ export function useSSE(): {
       eventSource.onerror = () => {
         connected.value = false;
       };
+
+      eventSource.addEventListener("trace:changed", () => traceRevision.value++);
 
       // Record events — session list refresh
       eventSource.addEventListener("record:added", (e) => {

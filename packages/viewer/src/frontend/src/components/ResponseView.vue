@@ -1,6 +1,8 @@
 <template>
-  <div v-if="!record.response" class="empty-state"><p>No response data</p></div>
-  <template v-else>
+  <div v-if="record.captureWarning" class="error-banner">{{ record.captureWarning }}. The response body was recorded in JSON.</div>
+  <div v-if="record.error?.message" class="error-banner">{{ record.error.message }}</div>
+  <div v-if="!record.response && !record.error?.message" class="empty-state"><p>No response data</p></div>
+  <template v-if="record.response">
     <div
       class="section-title"
       :class="{ expanded: expandedSections.headers }"
@@ -57,6 +59,8 @@ import JsonViewer from "./JsonViewer.vue";
 
 defineProps<{
   record: {
+    captureWarning?: string;
+    error?: { message: string };
     response?: { headers?: unknown; body?: unknown };
   };
 }>();

@@ -16,6 +16,9 @@ vi.mock("@opencode-trace/core", async (importOriginal) => {
   return {
     ...original,
     store: {
+      sessionStorage: original.store.sessionStorage,
+      readToolExecutions: original.store.readToolExecutions,
+      TOOL_SPANS_FILE: original.store.TOOL_SPANS_FILE,
       listSessionsFromBothDirs: vi.fn().mockReturnValue([]),
       listSessionsFromBothDirsAsync: vi.fn().mockResolvedValue([]),
       listSessionsTreeFromBothDirs: vi.fn().mockReturnValue([]),
@@ -349,6 +352,24 @@ describe("createViewer (real integration)", () => {
     });
   });
 
+  it("exposes GenAI input/output and downloads OTLP with session validation", async () => {
+    vi.mocked(store.readSessionMetadata).mockReturnValue({ sessionId: "abc" } as never);
+    vi.mocked(store.getRecord).mockReturnValue(mockRecord);
+    vi.mocked(store.getSessionRecordsAsync).mockResolvedValue([mockRecord]);
+    const core = await vi.importActual<typeof import("@opencode-trace/core")>("@opencode-trace/core");
+    vi.mocked(parse.detectAndParse).mockReturnValue(core.parse.detectAndParse(mockRecord));
+    instance = await createViewer({ noListen: true, traceDir: testDir });
+    const app = instance.app!;
+    const detail = await app.inject("/api/sessions/abc/records/1/genai");
+    expect(detail.json()["gen_ai.input.messages"][0].parts[0].content).toBe("hi");
+    expect(detail.json()["gen_ai.output.messages"][0].parts[0].content).toBe("hello");
+    const download = await app.inject("/api/sessions/abc/otlp");
+    expect(download.headers["content-disposition"]).toContain("abc.otlp.json");
+    const spans = download.json().resourceSpans[0].scopeSpans[0].spans;
+    expect(spans[1].parentSpanId).toBe(spans[0].spanId);
+    expect((await app.inject("/api/sessions/foo%20bar/otlp")).statusCode).toBe(400);
+  });
+
   describe("GET /api/sessions/:sessionId/timeline", () => {
     it("returns timeline built from cached parsed entries", async () => {
       vi.mocked(store.readSessionMetadata).mockReturnValue({
@@ -373,8 +394,16 @@ describe("createViewer (real integration)", () => {
       vi.mocked(store.getCachedParsed).mockReturnValue({
         provider: "openai-chat",
         model: "gpt-4",
-        msgs: [],
-        usage: null,
+        inputMessageCount: 2,
+        msgs: [
+          { role: "tool", blocks: [{ type: "tr", toolCallId: "old", content: "prior" }] },
+          { role: "user", blocks: [{ type: "text", text: "Look up foo" }] },
+          { role: "assistant", blocks: [
+            { type: "thinking", thinking: "Search first" },
+            { type: "tc", name: "lookup", arguments: "{}", id: "new" },
+          ] },
+        ],
+        usage: { inputHitTokens: 5, inputMissTokens: 7, outputTokens: 2 },
         stream: false,
       });
       vi.mocked(query.buildSessionTimeline).mockReturnValue({
@@ -396,6 +425,10 @@ describe("createViewer (real integration)", () => {
       const data = response.json();
       expect(data.sessionId).toBe("abc");
       expect(data.totalRequests).toBe(1);
+      expect(data.recordMeta[0]).toMatchObject({
+        inputTokens: 12, outputTokens: 2, calls: ["lookup"], callArguments: ["{}"],
+        reasoning: "Search first", results: [], user: "Look up foo",
+      });
     });
 
     it("falls back to full record parse when cache is empty", async () => {
@@ -917,7 +950,14 @@ describe("createViewer (real integration)", () => {
   });
 
   describe("GET /api/trace/enable", () => {
+    it("rejects a write that did not persist", async () => {
+      instance = await createViewer({ port: 0, noListen: true, traceDir: testDir });
+      const response = await instance.app!.inject("/api/trace/enable");
+      expect(response.statusCode).toBe(500);
+    });
+
     it("enables tracing and returns success", async () => {
+      vi.mocked(record.getGlobalTraceEnabled).mockReturnValue(true);
       instance = await createViewer({
         port: 0,
         noListen: true,

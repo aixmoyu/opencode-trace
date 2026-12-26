@@ -219,7 +219,7 @@ describe("cmdExport - error paths", () => {
       cmdExport(["my-session", "-t", "unknown", "-o", "/tmp/out"]),
     ).rejects.toThrow("exit_1");
     expect(errSpy).toHaveBeenCalledWith(
-      "Error: Invalid export type: unknown. Valid: metadata, conversation, changes, raw",
+      "Error: Invalid export type: unknown. Valid: metadata, conversation, changes, raw, otlp",
     );
   });
 
@@ -562,6 +562,13 @@ describe("cmdExport - changes type", () => {
 describe("cmdExport - raw type", () => {
   const RAW_OUT_ZIP = resolve(join(tmpdir(), "out.zip"));
 
+  it("exports a metadata-only parent without loading all request bodies", async () => {
+    getSessionRecordsMock.mockReturnValue([]);
+    await cmdExport(["my-session", "-t", "raw", "-o", RAW_OUT_ZIP]);
+    expect(getSessionRecordsMock).not.toHaveBeenCalled();
+    expect(exportSessionZipMock).toHaveBeenCalledTimes(1);
+  });
+
   it("calls exportSessionZip and writes the buffer via writeFileSync", async () => {
     const buf = Buffer.from("PKZIPDATA");
     exportSessionZipMock.mockResolvedValue(buf);
@@ -575,6 +582,7 @@ describe("cmdExport - raw type", () => {
     ]);
 
     expect(exportSessionZipMock).toHaveBeenCalledWith("my-session", {
+      globalDir: GLOBAL_TRACE_DIR, localDir: LOCAL_TRACE_DIR,
       traceDir: LOCAL_TRACE_DIR,
     });
     expect(writeFileSync).toHaveBeenCalledTimes(1);
@@ -617,4 +625,13 @@ describe("cmdExport - raw type", () => {
     expect(errSpy).toHaveBeenCalledWith("Failed to export: zip failure");
     expect(writeFileSync).not.toHaveBeenCalled();
   });
+});
+
+it("exports selected requests as OTLP JSON", async () => {
+  getSessionRecordsMock.mockReturnValue([makeRecord(1), makeRecord(2)]);
+  const path = resolve(join(tmpdir(), "trace.otlp.json"));
+  await cmdExport(["my-session", "-t", "otlp", "-r", "2", "-o", path]);
+  const call = vi.mocked(writeFileSync).mock.calls.find(args => args[0] === path)!;
+  const spans = JSON.parse(String(call[1])).resourceSpans[0].scopeSpans[0].spans;
+  expect(spans.filter((span: { kind: number }) => span.kind === 3)).toHaveLength(1);
 });

@@ -629,7 +629,7 @@ describe("AsyncWriteQueue: remaining coverage gaps", () => {
   });
 
   test("enqueue with timelineEntry appends to timeline.ndjson with correct line format", async () => {
-    const record = makeRecord(1, "timeline-test");
+    const record = { ...makeRecord(1, "timeline-test"), requestSentAt: 10, firstTokenAt: 48.5 };
     const entry: TimelineEntry = {
       seq: 1,
       url: "https://example.com/timeline",
@@ -654,7 +654,11 @@ describe("AsyncWriteQueue: remaining coverage gaps", () => {
     expect(content.endsWith("\n")).toBe(true);
     const lines = content.trim().split("\n");
     expect(lines.length).toBe(1);
-    expect(JSON.parse(lines[0])).toEqual(entry);
+    const source = await fs.stat(join(tempDir, "session-tl", "1.json"));
+    expect(JSON.parse(lines[0])).toEqual({
+      ...entry, firstChunkMs: 38.5, sourceSize: source.size, sourceMtimeMs: source.mtimeMs,
+      timing: { requestSentAt: 10, firstTokenAt: 48.5 },
+    });
   });
 
   test("multiple enqueue calls with timelineEntries append multiple ndjson lines", async () => {
@@ -695,8 +699,12 @@ describe("AsyncWriteQueue: remaining coverage gaps", () => {
     const content = readFileSync(timelinePath, "utf-8");
     const lines = content.trim().split("\n");
     expect(lines.length).toBe(2);
-    expect(JSON.parse(lines[0])).toEqual(entry1);
-    expect(JSON.parse(lines[1])).toEqual(entry2);
+    for (const [i, entry] of [entry1, entry2].entries()) {
+      const source = await fs.stat(join(tempDir, "session-multi-tl", entry.seq + ".json"));
+      expect(JSON.parse(lines[i])).toEqual({
+        ...entry, sourceSize: source.size, sourceMtimeMs: source.mtimeMs, timing: {},
+      });
+    }
   });
 
   test("writing flag prevents double-processing when enqueue is called during active writeBatch", async () => {

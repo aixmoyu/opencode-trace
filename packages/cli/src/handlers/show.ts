@@ -41,10 +41,13 @@ export async function cmdShow(args: string[]): Promise<void> {
     case "metadata": {
       const parsedRecords = records.map((rec) => ({
         id: rec.id,
+        record: rec,
         parsed: parse.detectAndParse(rec),
       }));
 
-      const metadata = query.buildSessionMetadata(sessionId, parsedRecords);
+      const metadata = query.buildSessionMetadata(
+        sessionId, parsedRecords, undefined, store.readToolExecutions(sessionId, traceDir),
+      );
       const sessionMeta = store.readSessionMetadata(sessionId, traceDir);
       if (sessionMeta) {
         metadata.createdAt = sessionMeta.createdAt ?? metadata.createdAt;

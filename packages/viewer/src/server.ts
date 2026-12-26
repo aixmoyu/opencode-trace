@@ -1,5 +1,6 @@
-import { readFileSync, readdirSync, existsSync, writeFileSync, promises as fs } from "node:fs";
-import { join, dirname } from "node:path";
+import { statSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join, dirname, basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
@@ -12,16 +13,54 @@ import {
   parse,
   query,
   transform,
+  format,
   record,
   getTraceDir,
-  cache,
+  state,
+  safeRenameSync,
 } from "@opencode-trace/core";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// Only summarize the latest input and this step's output. Diff blocks can
+// contain replayed history when a provider reformats an earlier message.
+function summarizeStep({ id, parsed }: { id: number; parsed: parse.Conversation }) {
+  const boundary = parsed.inputMessageCount ?? parsed.msgs.length;
+  const input = parsed.msgs[boundary - 1];
+  const output = parsed.msgs.slice(boundary).flatMap(msg => msg.blocks);
+  const user = input?.role === "user" ? input.blocks.find(b => b.type === "text")?.text : undefined;
+  let resultStart = boundary;
+  while (resultStart && parsed.msgs[resultStart - 1].blocks.some(b => b.type === "tr")) resultStart--;
+  const usage = parsed.usage;
+  return {
+    inputTokens: usage && (usage.inputHitTokens != null || usage.inputMissTokens != null)
+      ? (usage.inputHitTokens ?? 0) + (usage.inputMissTokens ?? 0) : undefined,
+    outputTokens: usage?.outputTokens,
+    reasoning: output.find(b => b.type === "thinking")?.thinking.slice(0, 160),
+    id, model: parsed.model, provider: parsed.provider,
+    user: user?.slice(0, 160),
+    assistant: output.find(b => b.type === "text")?.text.slice(0, 160),
+    thinking: output.some(b => b.type === "thinking"),
+    calls: output.flatMap(b => b.type === "tc" ? [b.name] : []),
+    callArguments: output.flatMap(b => b.type === "tc" ? [b.arguments.slice(0, 140)] : []),
+    // Only results at this request boundary belong on the tools lane.
+    results: parsed.msgs.slice(resultStart, boundary).flatMap(msg =>
+      msg.blocks.flatMap(b => b.type === "tr" ? [b.content.slice(0, 150) || b.toolCallId] : [])),
+  };
+}
+
+function summarizeTimeline(sessionId: string, root: string, steps: {id: number; requestAt?: string; parsed: parse.Conversation}[]) {
+  const timings = format.matchToolExecutions(steps, store.readToolExecutions(sessionId, root));
+  return steps.map(step => ({
+    ...summarizeStep(step),
+    toolExecutions: timings.get(step.id),
+  }));
+}
+
 function validateSessionId(sessionId: string): boolean {
   return (
     typeof sessionId === "string" &&
+    sessionId !== "fallback" &&
     sessionId.length > 0 &&
     sessionId.length <= 256 &&
     /^[a-zA-Z0-9_-]+$/.test(sessionId)
@@ -82,9 +121,11 @@ export async function createViewer(
 ): Promise<ViewerInstance> {
   const port = options?.port ?? 3210;
   const globalDir = options?.globalDir ?? options?.traceDir ?? getTraceDir();
-  const localDir = options?.localDir ?? options?.traceDir;
+  const localDir = options?.localDir ?? options?.traceDir ??
+    (options?.globalDir ? undefined : resolve(".opencode-trace"));
   const bothDirsOpts = { globalDir, localDir };
 
+  await record.initStateManager(globalDir);
   const sseClients = new Set<SSEClient>();
 
   // SSE keep-alive heartbeat — prevents proxies from closing idle connections
@@ -113,6 +154,11 @@ export async function createViewer(
 
   async function findSessionTraceDir(sessionId: string): Promise<string | null> {
     if (localDir) {
+      const location = store.sessionStorage(sessionId, globalDir, localDir);
+      if (location === "split") {
+        throw Object.assign(new Error("Records exist in both global and project storage. Open each directory separately with --trace-dir."), { statusCode: 409 });
+      }
+      if (location) return location === "local" ? localDir : globalDir;
       const localMeta = store.readSessionMetadata(sessionId, localDir);
       if (localMeta) return localDir;
       const localRecords = await store.getSessionRecordsAsync(sessionId, {
@@ -157,19 +203,28 @@ export async function createViewer(
     timeWindow: "1 minute",
     allowList: ["127.0.0.1", "::1"],
   });
-  await app.register(multipart);
+  const maxZipMiB = 64;
+  await app.register(multipart, { limits: { fileSize: maxZipMiB * 1024 * 1024, files: 1 } });
 
   const apiKey = options?.apiKey;
   if (apiKey) {
+    // EventSource and downloads use the same browser session. Never render
+    // the configured secret into index.html or put it in an EventSource URL.
+    const cookie = "trace_" + randomUUID() + "=" + randomUUID();
     app.addHook("onRequest", async (req, reply) => {
-      if (!req.url.startsWith("/api/")) return;
-      const provided =
-        (req.headers["x-api-key"] as string) ||
-        (req.query as Record<string, string>)?.key ||
-        "";
-      if (provided !== apiKey) {
-        reply.code(401).send({ error: "Unauthorized" });
-      }
+      const path = req.routeOptions.url ?? req.url.split("?")[0];
+      if (!path.startsWith("/api/")) return;
+      const provided = req.headers["x-api-key"] || (req.query as { key?: string })?.key;
+      const sameOrigin = !req.headers["sec-fetch-site"] || req.headers["sec-fetch-site"] === "same-origin";
+      if (provided === apiKey) return;
+      if (sameOrigin && req.headers.cookie?.split(/;\s*/).includes(cookie)) return;
+      return reply.code(401).send({ error: "Unauthorized" });
+    });
+    app.post("/api/auth", async (req, reply) => {
+      if (req.headers["x-api-key"] !== apiKey) return reply.code(401).send({ error: "Invalid key" });
+      reply.header("Set-Cookie", cookie + "; HttpOnly; SameSite=Strict; Path=/api/" +
+        (req.protocol === "https" ? "; Secure" : ""));
+      return { success: true };
     });
   }
 
@@ -184,16 +239,8 @@ export async function createViewer(
   app.setNotFoundHandler(async (_req, reply) => {
     const indexPath = join(publicDir, "index.html");
     if (existsSync(indexPath)) {
-      let html = readFileSync(indexPath, "utf-8");
-      if (apiKey) {
-        html = html.replace(
-          "</head>",
-          `<script>window.__TRACE_API_KEY__ = ${JSON.stringify(apiKey)};</script></head>`,
-        );
-      }
-      reply
-        .type("text/html; charset=utf-8")
-        .send(html);
+      const html = readFileSync(indexPath, "utf-8");
+      reply.type("text/html; charset=utf-8").send(html);
     } else {
       reply.code(404).send({ error: "Not found" });
     }
@@ -223,12 +270,13 @@ export async function createViewer(
         return { error: "Session not found" };
       }
 
-      const timelineEntries = store.readTimelineIndex(sessionId, {
+      const timelineEntries = [...store.readTimelineIndex(sessionId, {
         traceDir: sessionTraceDir,
-      });
+      })];
 
       if (timelineEntries.length > 0) {
-        // Build timeline records from ndjinx + parsed cache (same pattern as /metadata)
+        timelineEntries.sort((a, b) => a.seq - b.seq);
+        // Build timeline records from ndjson + parsed cache (same pattern as /metadata)
         // This avoids a full JSON scan + detectAndParse for every record.
         type TLConv = ReturnType<typeof parse.detectAndParse>;
         const timelineRecords: {
@@ -258,11 +306,7 @@ export async function createViewer(
                 requestAt: rec.requestAt,
                 parsed,
               });
-              setImmediate(() => {
-                try {
-                  store.writeParsedCache(sessionId, entry.seq, parsed as unknown as Record<string, unknown>, { traceDir: sessionTraceDir });
-                } catch { /* cache write is optional */ }
-              });
+              cacheParsed(sessionTraceDir, sessionId, entry.seq, parsed);
             }
           }
         }
@@ -271,61 +315,36 @@ export async function createViewer(
           sessionId,
           timelineRecords,
         );
-        const recordMeta = timelineRecords.map((r) => ({
-          id: r.id,
-          model: r.parsed.model,
-          provider: r.parsed.provider,
-        }));
+        const recordMeta = summarizeTimeline(sessionId, sessionTraceDir, timelineRecords);
         return { ...timeline, recordMeta };
       }
 
+      const ndjsonSessionDir = join(sessionTraceDir, sessionId);
+      const sources = new Map<number, {mtimeMs: number; size: number}>();
+      if (existsSync(ndjsonSessionDir)) {
+        for (const file of readdirSync(ndjsonSessionDir)) {
+          if (!/^\d+\.json$/.test(file)) continue;
+          const source = statSync(join(ndjsonSessionDir, file), { throwIfNoEntry: false });
+          if (source) sources.set(parseInt(file, 10), source);
+        }
+      }
       const records = await store.getSessionRecordsAsync(sessionId, {
         traceDir: sessionTraceDir,
       });
       const parsedRecords = records
         .map((rec) => {
           const parsed = parse.detectAndParse(rec);
-          const provider = parse.detectProvider(
-            rec.request.url,
-            rec.request.body,
-          );
-          let requestMsgs = parsed.msgs;
-
-          if (provider === "openai-chat") {
-            const reqParsed = parse.openaiChatParser.parseRequest(
-              rec.request.body,
-            );
-            requestMsgs = reqParsed.msgs;
-          } else if (provider === "openai-responses") {
-            const reqParsed = parse.openaiResponsesParser.parseRequest(
-              rec.request.body,
-            );
-            requestMsgs = reqParsed.msgs;
-          } else if (provider === "anthropic") {
-            const reqParsed = parse.anthropicParser.parseRequest(
-              rec.request.body,
-            );
-            requestMsgs = reqParsed.msgs;
-          }
-
-          return {
-            id: rec.id,
-            requestAt: rec.requestAt,
-            requestMsgs,
-            parsed,
-          };
-        })
-        .filter(
-          (c) => c.parsed.provider !== "unknown" || c.parsed.msgs.length > 0,
-        );
+          return { id: rec.id, requestAt: rec.requestAt, parsed };
+        });
 
       // Fire-and-forget rebuild timeline.ndjson from full-parse results
       // so subsequent requests use the fast ndjson path
-      const ndjsonSessionDir = join(sessionTraceDir, sessionId);
-      const ndjsonLines: string[] = [];
+      const rebuilt: store.TimelineEntry[] = [];
       for (const rec of records) {
         try {
-          ndjsonLines.push(JSON.stringify({
+          const source = sources.get(rec.id);
+          if (!source) continue;
+          rebuilt.push({
             seq: rec.id,
             url: rec.request.url,
             method: rec.request.method,
@@ -337,27 +356,28 @@ export async function createViewer(
             model: null,
             inputTokens: null,
             outputTokens: null,
-            totalDurationMs: null,
-          }));
+            totalDurationMs: Date.parse(rec.responseAt) - Date.parse(rec.requestAt),
+            ...store.timelineSource(rec, source),
+          });
         } catch {
           // skip records that can't be serialized
         }
       }
-      setImmediate(async () => {
+      setImmediate(() => {
         try {
-          if (ndjsonLines.length > 0) {
-            await fs.writeFile(join(ndjsonSessionDir, "timeline.ndjson"), ndjsonLines.join("\n") + "\n");
+          const ids = new Set(records.map(r => r.id + ".json"));
+          const files = readdirSync(ndjsonSessionDir).filter(f => /^\d+\.json$/.test(f));
+          if (ids.size && files.length === ids.size && files.every(f => ids.has(f)) && rebuilt.length === files.length &&
+              store.sourcesMatch(ndjsonSessionDir, rebuilt, 0)) {
+            replaceIndex(ndjsonSessionDir, rebuilt.map(entry => JSON.stringify(entry)));
+            store.invalidateReadCacheForSession(sessionTraceDir, sessionId);
           }
         } catch {
           // rebuild is optional
         }
       });
       const timeline = query.buildSessionTimeline(sessionId, parsedRecords);
-      const recordMeta = parsedRecords.map((r) => ({
-        id: r.id,
-        model: r.parsed.model,
-        provider: r.parsed.provider,
-      }));
+      const recordMeta = summarizeTimeline(sessionId, sessionTraceDir, parsedRecords);
       return { ...timeline, recordMeta };
     },
   );
@@ -385,6 +405,7 @@ export async function createViewer(
       interface MetaRecord {
         id: number;
         record?: import("@opencode-trace/core").TraceRecord;
+        timing?: store.TimelineEntry["timing"];
         parsed: MetaConversation;
         requestAt?: string;
         responseAt?: string;
@@ -400,7 +421,8 @@ export async function createViewer(
           if (cached) {
             metaRecords.push({
               id: entry.seq,
-              record: undefined,
+              // Old indexes lack timing. Read the source without parsing its SSE again.
+              timing: entry.timing ?? store.getRecord(sessionId, entry.seq, { traceDir: sessionTraceDir }) ?? undefined,
               parsed: cached as unknown as MetaConversation,
               requestAt: entry.requestAt,
               responseAt: entry.responseAt ?? undefined,
@@ -412,11 +434,7 @@ export async function createViewer(
             if (rec) {
               const parsed = parse.detectAndParse(rec);
               metaRecords.push({ id: entry.seq, record: rec, parsed });
-              setImmediate(() => {
-                try {
-                  store.writeParsedCache(sessionId, entry.seq, parsed as unknown as Record<string, unknown>, { traceDir: sessionTraceDir });
-                } catch { /* cache write is optional */ }
-              });
+              cacheParsed(sessionTraceDir, sessionId, entry.seq, parsed);
             }
           }
         }
@@ -428,11 +446,7 @@ export async function createViewer(
         for (const rec of records) {
           const parsed = parse.detectAndParse(rec);
           metaRecords.push({ id: rec.id, record: rec, parsed });
-          setImmediate(() => {
-            try {
-              store.writeParsedCache(sessionId, rec.id, parsed as unknown as Record<string, unknown>, { traceDir: sessionTraceDir });
-            } catch { /* cache write is optional */ }
-          });
+          cacheParsed(sessionTraceDir, sessionId, rec.id, parsed);
         }
       }
 
@@ -443,23 +457,54 @@ export async function createViewer(
       const sessions = await store.listSessionsFromBothDirsAsync(bothDirsOpts);
       const sessionMeta = sessions.find((s) => s.id === sessionId);
 
-      const tree = await store.listSessionsTreeFromBothDirsAsync(bothDirsOpts);
-      const node = tree.find((n) => n.id === sessionId);
-
       const metadata = query.buildSessionMetadata(
         sessionId,
         filtered,
         sessionMeta?.folderPath,
+        store.readToolExecutions(sessionId, sessionTraceDir),
       );
 
       if (sessionMeta) {
         metadata.createdAt = sessionMeta.createdAt;
         metadata.updatedAt = sessionMeta.updatedAt;
-        metadata.subSessions = node?.children?.map((c) => c.id) ?? [];
+        metadata.subSessions = sessions.filter(s => s.parentID === sessionId).map(s => s.id);
         metadata.parentSession = sessionMeta.parentID ?? null;
+        const parentId = metadata.parentSession;
+        if (parentId) {
+          const parentSessionAvailable = parentId !== sessionId && validateSessionId(parentId) &&
+            sessions.some(s => s.id === parentId) &&
+            (!localDir || store.sessionStorage(parentId, globalDir, localDir) !== "split");
+          return { ...metadata, parentSessionAvailable };
+        }
       }
 
       return metadata;
+    },
+  );
+
+  app.get<{ Params: { sessionId: string } }>(
+    "/api/sessions/:sessionId/otlp",
+    async ({ params: { sessionId } }, reply) => {
+      const traceDir = await validateSessionAndFindDir(reply, sessionId);
+      if (!traceDir) return;
+      const records = await store.getSessionRecordsAsync(sessionId, { traceDir });
+      reply.header("Content-Disposition", 'attachment; filename="' + sessionId + '.otlp.json"');
+      return format.exportOtlp(sessionId, records, store.readToolExecutions(sessionId, traceDir));
+    },
+  );
+
+  app.get<{ Params: { sessionId: string; recordId: string } }>(
+    "/api/sessions/:sessionId/records/:recordId/genai",
+    async ({ params: { sessionId, recordId } }, reply) => {
+      const id = validateParams(reply, sessionId, recordId);
+      if (id === null) return;
+      const traceDir = await validateSessionAndFindDir(reply, sessionId);
+      if (!traceDir) return;
+      const rec = store.getRecord(sessionId, id, { traceDir });
+      if (!rec) return reply.code(404).send({ error: "Record not found" });
+      const cached = store.getCachedParsed(sessionId, id, { traceDir });
+      const parsed = cached ? cached as unknown as parse.Conversation : parse.detectAndParse(rec);
+      return format.genAiAttributes(rec, parsed, sessionId);
     },
   );
 
@@ -485,11 +530,7 @@ export async function createViewer(
         return { error: "Record not found" };
       }
       const parsed = parse.detectAndParse(rec);
-      setImmediate(() => {
-        try {
-          store.writeParsedCache(sessionId, rid, parsed as unknown as Record<string, unknown>, { traceDir: sessionTraceDir });
-        } catch { /* cache write is optional */ }
-      });
+      cacheParsed(sessionTraceDir, sessionId, rid, parsed);
       return parsed;
     },
   );
@@ -597,11 +638,28 @@ export async function createViewer(
       const sessionTraceDir = await findSessionTraceDir(sessionId);
       const sessions = await store.listSessionsFromBothDirsAsync(bothDirsOpts);
       const sessionMeta = sessions.find((s) => s.id === sessionId);
+      if ((req.query as { summary?: string }).summary === "1" && sessionTraceDir) {
+        const index = store.readTimelineIndex(sessionId, { traceDir: sessionTraceDir });
+        if (index.length) {
+          return {
+            session: sessionMeta ?? { id: sessionId },
+            records: index.map(entry => ({
+              id: entry.seq, requestAt: entry.requestAt, responseAt: entry.responseAt,
+              purpose: entry.purpose, request: { url: entry.url, method: entry.method },
+              status: entry.status, provider: entry.provider, firstChunkMs: entry.firstChunkMs, totalDurationMs: entry.totalDurationMs,
+            })),
+          };
+        }
+      }
       const records = sessionTraceDir
         ? await store.getSessionRecordsAsync(sessionId, { traceDir: sessionTraceDir })
         : [];
       const enriched = records.map((rec) => ({
         ...rec,
+        firstChunkMs: rec.firstTokenAt != null && rec.requestSentAt != null
+          ? rec.firstTokenAt - rec.requestSentAt : undefined,
+        status: rec.response?.status ?? 0,
+        totalDurationMs: Date.parse(rec.responseAt) - Date.parse(rec.requestAt),
         provider: rec?.request
           ? parse.detectProvider(rec.request.url, rec.request.body)
           : null,
@@ -620,20 +678,30 @@ export async function createViewer(
     },
   );
 
-  app.get("/api/trace/status", async (_req, reply) => {
-    const enabled = record.getGlobalTraceEnabled(globalDir);
-    return { globalEnabled: enabled };
-  });
+  function readEnabled() {
+    state.getConfigManager(globalDir).reloadConfig();
+    return record.getGlobalTraceEnabled(globalDir);
+  }
 
-  app.get("/api/trace/enable", async (_req, reply) => {
-    record.setGlobalTraceEnabled(true, globalDir);
-    return { success: true, globalEnabled: true };
+  app.get("/api/trace/status", async () => {
+    const globalEnabled = readEnabled();
+    const configError = state.getConfigManager(globalDir).configError;
+    let localConfigError: string | undefined;
+    if (localDir && localDir !== globalDir && existsSync(join(localDir,"config.json"))) {
+      const manager = state.getConfigManager(localDir);
+      manager.reloadConfig();
+      localConfigError = manager.configError;
+    }
+    return { globalEnabled, configError, localConfigError };
   });
-
-  app.get("/api/trace/disable", async (_req, reply) => {
-    record.setGlobalTraceEnabled(false, globalDir);
-    return { success: true, globalEnabled: false };
-  });
+  for (const enabled of [true, false]) {
+    app.get(enabled ? "/api/trace/enable" : "/api/trace/disable", async (_req, reply) => {
+      record.setGlobalTraceEnabled(enabled, globalDir);
+      const globalEnabled = readEnabled();
+      if (globalEnabled !== enabled) return reply.code(500).send({ error: "Trace setting was not saved" });
+      return { success: true, globalEnabled };
+    });
+  }
 
   app.get("/api/trace-dir", async (_req, reply) => {
     return { traceDir: globalDir, localDir };
@@ -653,7 +721,6 @@ export async function createViewer(
     reply.raw.write(`event: connected\ndata: {"clientId":"${clientId}"}\n\n`);
 
     sseClients.add(client);
-
 
     req.raw.on("close", () => {
       sseClients.delete(client);
@@ -675,7 +742,7 @@ export async function createViewer(
           return { error: "Session not found" };
         }
         const buffer = await store.exportSessionZip(sessionId, {
-          traceDir: sessionTraceDir,
+          ...bothDirsOpts, traceDir: sessionTraceDir,
         });
 
         reply
@@ -691,8 +758,8 @@ export async function createViewer(
           reply.code(404);
           return { error: "Session not found" };
         }
-        reply.code(500);
-        return { error: "Export failed: " + err.message };
+        reply.code((err as Error & {statusCode?: number}).statusCode ?? 500);
+        return { error: "Export failed: " + err.message, recovery: (err as Error & { recovery?: store.RecoveryPlan }).recovery };
       }
     },
   );
@@ -718,7 +785,7 @@ export async function createViewer(
       }
 
       const result = await store.importSessionZip(fileBuffer, {
-        traceDir: globalDir,
+        traceDir: globalDir, localDir,
         conflictStrategy: conflictStrategy as
           | "prompt"
           | "rename"
@@ -726,17 +793,65 @@ export async function createViewer(
           | "overwrite",
       });
 
+      if (result.status === "success") {
+        for (const session of result.importedSessions ?? []) {
+          broadcastSSE("session:created", { sessionId: session.newId ?? session.sessionId });
+        }
+      }
       return result;
     } catch (e) {
       const err = e as Error;
+      if (e instanceof app.multipartErrors.RequestFileTooLargeError) {
+        return reply.code(413).send({ error: "ZIP exceeds the " + maxZipMiB + " MiB upload limit" });
+      }
+      if (err.message.startsWith("Expanded ZIP")) return reply.code(413).send({ error: err.message });
       if (err.message.includes("Invalid") || err.message.includes("No file")) {
         reply.code(400);
         return { error: err.message };
       }
-      reply.code(500);
-      return { error: "Import failed: " + err.message };
+      reply.code((err as Error & {statusCode?: number}).statusCode ?? 500);
+      return { error: err.message };
     }
   });
+
+  app.post<{ Params: {sessionId:string}; Body: {revision?: string} }>(
+    "/api/sessions/:sessionId/quarantine", async (req, reply) => {
+      const { sessionId } = req.params;
+      const revision = req.body?.revision;
+      if (!validateSessionId(sessionId) || typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+        return reply.code(400).send({ error: "Invalid recovery confirmation" });
+      const result = await store.quarantinePending(sessionId, revision, localDir ? [globalDir, localDir] : [globalDir]);
+      broadcastSSE("record:updated", { sessionId });
+      return result;
+    },
+  );
+
+  app.post("/api/sessions/deletion-plan", async (req, reply) => {
+    const ids = (req.body as { sessionIds?: string[] })?.sessionIds;
+    if (!Array.isArray(ids) || !ids.length || !ids.every(validateSessionId))
+      return reply.code(400).send({ error: "Invalid session IDs" });
+    const plans = [];
+    for (const id of new Set(ids)) {
+      const traceDir = await validateSessionAndFindDir(reply, id);
+      if (!traceDir) return;
+      try {
+        const members = await store.lockedSessionMembers(id, { ...bothDirsOpts, traceDir }, "delete");
+        plans.push({ id, traceDir, ids: members.map(m => m.id), revisions: members.map(m => m.revision), dirs: members.map(m => m.traceDir), backups: members.flatMap(m => m.backups) });
+      } catch (err) {
+        const problem = err as Error & { recovery?: store.RecoveryPlan };
+        return reply.code(409).send({ error: problem.message, recovery: problem.recovery });
+      }
+    }
+    return { plans };
+  });
+
+  type Confirmation = { id: string; ids: string[]; revisions: string[]; dirs?: string[]; backups?: string[]; traceDir: string };
+  function deletionOptions(traceDir: string, id: string, plans?: Confirmation[]) {
+    if (plans === undefined) return { ...bothDirsOpts, traceDir };
+    const confirmed = Array.isArray(plans) && plans.find(p => p?.id === id && p.traceDir === traceDir);
+    if (!confirmed || !Array.isArray(confirmed.ids) || !Array.isArray(confirmed.revisions)) throw new Error("Session tree changed. Review the deletion again.");
+    return { ...bothDirsOpts, traceDir, expectedIds: confirmed.ids, expectedRevisions: confirmed.revisions, expectedDirs: confirmed.dirs, expectedBackups: confirmed.backups };
+  }
 
   app.post<{ Params: { sessionId: string } }>(
     "/api/sessions/:sessionId/delete",
@@ -752,19 +867,20 @@ export async function createViewer(
           reply.code(404);
           return { error: "Session not found" };
         }
-        await store.deleteSession(sessionId, { traceDir: sessionTraceDir });
+        const plans = (req.body as { plans?: Confirmation[] })?.plans;
+        await store.deleteSession(sessionId, deletionOptions(sessionTraceDir, sessionId, plans));
         return { success: true, sessionId };
       } catch (e) {
         const err = e as Error;
-        reply.code(500);
-        return { error: "Delete failed: " + err.message };
+        reply.code((err as Error & {statusCode?: number}).statusCode ?? (/Conflicting|tree changed/.test(err.message) ? 409 : 500));
+        return { error: err.message };
       }
     },
   );
 
   app.post("/api/sessions/batch-delete", async (req, reply) => {
     try {
-      const body = req.body as { sessionIds?: string[] };
+      const body = req.body as { sessionIds?: string[]; plans?: Confirmation[] };
       if (
         !body ||
         !Array.isArray(body.sessionIds) ||
@@ -773,13 +889,14 @@ export async function createViewer(
         reply.code(400);
         return { error: "sessionIds must be a non-empty array" };
       }
+      if (!body.sessionIds.every(validateSessionId)) return reply.code(400).send({ error: "Invalid session IDs" });
       const deleted: string[] = [];
       const errors: { sessionId: string; error: string }[] = [];
       for (const sessionId of body.sessionIds) {
         try {
           const sessionTraceDir = await findSessionTraceDir(sessionId);
           if (sessionTraceDir) {
-            await store.deleteSession(sessionId, { traceDir: sessionTraceDir });
+            await store.deleteSession(sessionId, deletionOptions(sessionTraceDir, sessionId, body.plans));
             deleted.push(sessionId);
           } else {
             errors.push({ sessionId, error: "Session not found" });
@@ -807,79 +924,69 @@ export async function createViewer(
     depth: 2,
   });
 
-  watcher.on("add", (filePath) => {
-    const match = filePath.match(/\/([^/]+)\/(\d+)\.json$/);
-    if (match) {
-      const sessionId = match[1];
-      const seq = parseInt(match[2], 10);
-      for (const dir of watchDirs) {
-        if (filePath.startsWith(dir)) {
-          store.invalidateReadCacheForSeq(dir, sessionId, seq);
-          break;
-        }
-      }
-      broadcastSSE("record:added", { sessionId, seq });
-    }
-  });
-
-  watcher.on("change", (filePath) => {
-    const match = filePath.match(/\/([^/]+)\/(\d+)\.json$/);
-    if (match) {
-      const sessionId = match[1];
-      const seq = parseInt(match[2], 10);
-      for (const dir of watchDirs) {
-        if (filePath.startsWith(dir)) {
-          store.invalidateReadCacheForSeq(dir, sessionId, seq);
-          break;
-        }
-      }
-      broadcastSSE("record:updated", { sessionId, seq });
-    }
-  });
-
-  watcher.on("unlink", (filePath) => {
-    const match = filePath.match(/\/([^/]+)\/(\d+)\.json$/);
-    if (match) {
-      const sessionId = match[1];
-      const seq = parseInt(match[2], 10);
-
-      // Clean up the ndjinx entry so the timeline fast path doesn't show ghost
-      // records pointing to deleted JSON files.
-      const sessionDir = dirname(filePath);
-      const ndjinxPath = join(sessionDir, "timeline.ndjinx");
+  function cacheParsed(traceDir: string, sessionId: string, seq: number, parsed: ReturnType<typeof parse.detectAndParse>) {
+    setImmediate(() => {
       try {
-        if (existsSync(ndjinxPath)) {
-          const raw = readFileSync(ndjinxPath, "utf-8");
-          const lines = raw
-            .split("\n")
-            .filter((l) => {
-              if (!l.trim()) return false;
-              try {
-                return JSON.parse(l).seq !== seq;
-              } catch {
-                return false;
-              }
-            });
-          writeFileSync(ndjinxPath, lines.join("\n") + "\n");
-        }
-      } catch {
-        // ndjinx cleanup is best-effort
-      }
+        if (!existsSync(join(traceDir, sessionId, seq + ".json"))) return;
+        store.writeParsedCache(sessionId, seq, parsed as unknown as Record<string, unknown>, { traceDir });
+      } catch { /* cache write is optional */ }
+    });
+  }
 
-      for (const dir of watchDirs) {
-        if (filePath.startsWith(dir)) {
-          store.invalidateReadCacheForSeq(dir, sessionId, seq);
-          break;
-        }
-      }
-      broadcastSSE("record:deleted", { sessionId, seq });
+  function replaceIndex(dir: string, lines: string[]) {
+    const path = join(dir, "timeline.ndjson");
+    const tmp = path + "." + randomUUID() + ".tmp";
+    try {
+      writeFileSync(tmp, lines.length ? lines.join("\n") + "\n" : "");
+      safeRenameSync(tmp, path);
+    } finally {
+      rmSync(tmp, { force: true });
     }
-  });
+  }
+
+  for (const event of ["add", "change", "unlink"] as const) {
+    watcher.on(event, (filePath: string) => {
+      if (basename(filePath) === "config.json" && watchDirs.some(dir => resolve(dir) === resolve(dirname(filePath)))) {
+        broadcastSSE("trace:changed", {});
+        return;
+      }
+      const match = /^(\d+)\.json$/.exec(basename(filePath));
+      const dir = dirname(filePath);
+      const sessionId = basename(dir);
+      const root = watchDirs.find(d => resolve(d) === resolve(dirname(dir)));
+      if (!root) return;
+      if (basename(filePath) === store.TOOL_SPANS_FILE) {
+        broadcastSSE("record:updated", { sessionId });
+        return;
+      }
+      if (basename(filePath) === "timeline.ndjson") {
+        store.invalidateReadCacheForSession(root, sessionId);
+        return;
+      }
+      if (!match) return;
+      const seq = Number(match[1]);
+      if (event === "change" || (event === "unlink" && !existsSync(filePath))) {
+        try {
+          rmSync(join(dir, seq + ".parsed"), { force: true });
+          const path = join(dir, "timeline.ndjson");
+          if (existsSync(path)) {
+            const lines = readFileSync(path, "utf8").split("\n").filter(line => {
+              if (!line.trim()) return false;
+              try { return JSON.parse(line).seq !== seq; } catch { return false; }
+            });
+            replaceIndex(dir, lines);
+          }
+        } catch { /* the read path also checks for stale entries */ }
+      }
+      store.invalidateReadCacheForSeq(root, sessionId, seq);
+      const name = event === "add" ? "added" : event === "change" ? "updated" : "deleted";
+      broadcastSSE("record:" + name, { sessionId, seq });
+    });
+  }
 
   watcher.on("addDir", (dirPath) => {
-    const match = dirPath.match(/\/([^/]+)$/);
-    if (match) {
-      const sessionId = match[1];
+    const sessionId = basename(dirPath);
+    if (validateSessionId(sessionId)) {
       // Validate it's a real session dir (has at least one JSON file or metadata)
       if (/^\d+\.json$/.test(sessionId)) return; // not a session dir (it's a record number match)
       try {
@@ -902,9 +1009,8 @@ export async function createViewer(
   });
 
   watcher.on("unlinkDir", (dirPath) => {
-    const match = dirPath.match(/\/([^/]+)$/);
-    if (match) {
-      const sessionId = match[1];
+    const sessionId = basename(dirPath);
+    if (validateSessionId(sessionId)) {
       for (const dir of watchDirs) {
         if (dirPath.startsWith(dir)) {
           store.invalidateReadCacheForSession(dir, sessionId);

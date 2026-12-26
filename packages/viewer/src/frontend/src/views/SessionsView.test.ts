@@ -58,7 +58,7 @@ const baseTree = [
   },
 ];
 
-async function mountSessions() {
+async function mountSessions(showConfirm = vi.fn()) {
   await router.push("/");
   await router.isReady();
   return mount(SessionsView, {
@@ -66,7 +66,7 @@ async function mountSessions() {
       plugins: [router],
       stubs: { "router-link": RouterLinkStub },
       provide: {
-        showConfirm: vi.fn(),
+        showConfirm,
         showToast: vi.fn(),
       },
     },
@@ -129,6 +129,29 @@ describe("SessionsView", () => {
     expect(wrapper.html()).not.toContain("Alpha");
   });
 
+  it("shows the full cascade and returns the reviewed plan only on confirmation", async () => {
+    const showConfirm = vi.fn();
+    const plan = { plans: [{ id: "sess-a", ids: ["sess-a", "sess-a-1"], traceDir: "test" }] };
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(mockResponse([baseTree[0]]))
+      .mockResolvedValueOnce(mockResponse(plan))
+      .mockResolvedValueOnce(mockResponse({ success: true }))
+      .mockResolvedValueOnce(mockResponse([]));
+    const wrapper = await mountSessions(showConfirm);
+    await flushPromises();
+    await wrapper.find(".session-more-btn").trigger("click");
+    await wrapper.find(".dropdown-item.danger").trigger("click");
+    await flushPromises();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toBe("/api/sessions/deletion-plan");
+    const [, message, confirm] = showConfirm.mock.calls[0];
+    expect(message).toContain("sess-a\nsess-a-1");
+    await confirm();
+    expect(fetch.mock.calls[2][0]).toBe("/api/sessions/sess-a/delete");
+    expect(JSON.parse(fetch.mock.calls[2][1]!.body as string)).toEqual(plan);
+    wrapper.unmount();
+  });
+
   it("toggles batch mode and selects a session", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(mockResponse(baseTree));
     const wrapper = await mountSessions();
@@ -140,8 +163,10 @@ describe("SessionsView", () => {
     expect(checkbox.exists()).toBe(true);
   });
 
-  it("toggles subsessions expansion", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(mockResponse(baseTree));
+  it("shows multiple levels of subsessions on expansion", async () => {
+    const root = baseTree[0];
+    const child = { ...root.children![0], children: [{ id: "leaf", title: "Nested leaf", requestCount: 1 }] };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(mockResponse([{ ...root, children: [child] }]));
     const wrapper = await mountSessions();
     await flushPromises();
     const moreBtn = wrapper.find(".session-more-btn");
@@ -153,5 +178,6 @@ describe("SessionsView", () => {
     expect(subsessionBtn).toBeDefined();
     await subsessionBtn!.trigger("click");
     expect(wrapper.html()).toContain("Alpha child");
+    expect(wrapper.html()).toContain("Nested leaf");
   });
 });

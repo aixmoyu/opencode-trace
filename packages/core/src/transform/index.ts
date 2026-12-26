@@ -1,3 +1,4 @@
+import { chatUsage, anthropicUsage } from "../parse/usage.js";
 import { parseSSE } from "./sse.js";
 import type { Entry, Block, Conversation } from "../model/types.js";
 import {
@@ -26,7 +27,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
   const events = parseSSE(raw);
   let content = "";
   let reasoningContent = "";
-  const toolCalls: { id: string; name: string; arguments: string }[] = [];
+  const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
   let usage: Conversation["usage"] = null;
 
   for (const event of events) {
@@ -36,34 +37,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
       if (!isRecord(parsed)) continue;
 
       if (isRecord(parsed.usage)) {
-        const promptDetails = isRecord(parsed.usage.prompt_tokens_details)
-          ? parsed.usage.prompt_tokens_details
-          : {};
-        const completionDetails = isRecord(
-          parsed.usage.completion_tokens_details,
-        )
-          ? parsed.usage.completion_tokens_details
-          : {};
-
-        const inputTokens =
-          typeof parsed.usage.prompt_tokens === "number"
-            ? parsed.usage.prompt_tokens
-            : 0;
-        const outputTokens =
-          typeof parsed.usage.completion_tokens === "number"
-            ? parsed.usage.completion_tokens
-            : 0;
-        const cachedTokens =
-          typeof promptDetails.cached_tokens === "number"
-            ? promptDetails.cached_tokens
-            : 0;
-        const inputMiss = inputTokens - cachedTokens;
-
-        usage = {
-          inputMissTokens: inputMiss > 0 ? inputMiss : null,
-          inputHitTokens: cachedTokens > 0 ? cachedTokens : null,
-          outputTokens: outputTokens > 0 ? outputTokens : null,
-        };
+        usage = chatUsage(parsed.usage);
       }
 
       const choices = parsed.choices;
@@ -83,18 +57,13 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
         for (const tc of delta.tool_calls as unknown[]) {
           if (!isRecord(tc)) continue;
           const idx =
-            typeof tc.index === "number" ? tc.index : toolCalls.length;
+            typeof tc.index === "number" ? tc.index : toolCalls.size;
           const fn = isRecord(tc.function) ? tc.function : {};
-          if (!toolCalls[idx]) {
-            toolCalls[idx] = {
-              id: String(tc.id ?? ""),
-              name: String(fn.name ?? ""),
-              arguments: "",
-            };
-          }
-          if (typeof fn.arguments === "string") {
-            toolCalls[idx].arguments += fn.arguments;
-          }
+          const call = toolCalls.get(idx) ?? { id: "", name: "", arguments: "" };
+          if (typeof tc.id === "string") call.id = tc.id;
+          if (typeof fn.name === "string") call.name = fn.name;
+          if (typeof fn.arguments === "string") call.arguments += fn.arguments;
+          toolCalls.set(idx, call);
         }
       }
     } catch (err) {
@@ -104,7 +73,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
     }
   }
 
-  if (content === "" && toolCalls.length === 0 && reasoningContent === "") {
+  if (content === "" && toolCalls.size === 0 && reasoningContent === "") {
     return { messages: [], usage };
   }
 
@@ -115,7 +84,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
   if (content) {
     blocks.push(createTextBlock(content));
   }
-  for (const tc of toolCalls) {
+  for (const tc of toolCalls.values()) {
     blocks.push(createToolCallBlock(tc.id, tc.name, tc.arguments));
   }
 
@@ -225,7 +194,7 @@ export function sseOpenaiResponsesParse(raw: string): SSEParseResult {
                 ? parsed.output_index
                 : toolCallArgs.size;
             toolCallArgs.set(outputIdx, {
-              id: String(item.id ?? item.call_id ?? ""),
+              id: String(item.call_id ?? item.id ?? ""),
               name: String(item.name ?? ""),
               args: "",
             });
@@ -242,7 +211,7 @@ export function sseOpenaiResponsesParse(raw: string): SSEParseResult {
               ? item.arguments
               : (entry?.args ?? "");
           toolCalls.push({
-            id: String(item.id ?? item.call_id ?? entry?.id ?? ""),
+            id: String(item.call_id ?? item.id ?? entry?.id ?? ""),
             name: String(item.name ?? entry?.name ?? ""),
             arguments: finalArgs,
           });
@@ -322,25 +291,7 @@ export function sseAnthropicParse(raw: string): SSEParseResult {
             : null;
 
       if (usageData) {
-        const inputTokens =
-          typeof usageData.input_tokens === "number"
-            ? usageData.input_tokens
-            : 0;
-        const outputTokens =
-          typeof usageData.output_tokens === "number"
-            ? usageData.output_tokens
-            : 0;
-        const cachedTokens =
-          typeof usageData.cache_read_input_tokens === "number"
-            ? usageData.cache_read_input_tokens
-            : 0;
-        const inputMiss = inputTokens - cachedTokens;
-
-        usage = {
-          inputMissTokens: inputMiss > 0 ? inputMiss : null,
-          inputHitTokens: cachedTokens > 0 ? cachedTokens : null,
-          outputTokens: outputTokens > 0 ? outputTokens : null,
-        };
+        usage = anthropicUsage(usageData, usage);
       }
 
       if (type === "content_block_delta") {

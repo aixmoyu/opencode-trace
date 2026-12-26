@@ -20,7 +20,7 @@
             Cancel
           </button>
           <button class="confirm-btn danger" @click="$emit('confirm')">
-            Delete
+            {{ action || "Delete" }}
           </button>
         </div>
       </div>
@@ -34,6 +34,7 @@ import { ref, onMounted } from "vue";
 defineProps<{
   title: string;
   message: string;
+  action?: string;
 }>();
 
 defineEmits<{
@@ -83,6 +84,10 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 .confirm-message {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 50vh;
+  overflow-y: auto;
   font-size: 14px;
   color: var(--text-secondary);
   margin-bottom: 20px;

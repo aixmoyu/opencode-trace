@@ -67,6 +67,8 @@ export interface Conversation {
   model: string | null;
   sys?: Entry;
   tool?: Entry;
+  /** Boundary between replayed context and this exchange's generated messages. */
+  inputMessageCount?: number;
   msgs: Entry[];
   usage: {
     inputMissTokens: number | null;

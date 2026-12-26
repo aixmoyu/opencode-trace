@@ -60,11 +60,19 @@ afterEach(() => {
 });
 
 describe("cmdEnable", () => {
-  it("no flags defaults to global scope and sets storage preference", async () => {
+  it("rejects typos, missing values and project-only storage flags before writing", async () => {
+    for (const args of [["--sessoin"], ["-d"], ["-l", "-d", "local"], ["-g", "-s"]]) {
+      await expect(cmdEnable(args)).rejects.toThrow("exit_1");
+    }
+    expect(record.setGlobalTraceEnabled).not.toHaveBeenCalled();
+    expect(record.setSessionEnabled).not.toHaveBeenCalled();
+  });
+
+  it("no flags defaults to global scope and preserves storage preference", async () => {
     await cmdEnable([]);
     expect(record.initStateManager).toHaveBeenCalledWith(GLOBAL_TRACE_DIR);
     expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, GLOBAL_TRACE_DIR);
-    expect(record.setStoragePreference).toHaveBeenCalledWith("global", GLOBAL_TRACE_DIR);
+    expect(record.setStoragePreference).not.toHaveBeenCalled();
     expect(record.setGlobalTraceEnabled).toHaveBeenCalledTimes(1);
     expect(logSpy).toHaveBeenCalledWith("Trace enabled (scope: global)");
   });

@@ -25,6 +25,7 @@ export interface TraceRecord {
   request: TraceRequest;
   response: TraceResponse | null;
   error: TraceError | null;
+  captureWarning?: string;
   requestSentAt?: number;
   firstTokenAt?: number;
   lastTokenAt?: number;

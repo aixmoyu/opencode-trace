@@ -40,6 +40,7 @@ function fallbackParse(reqBody: unknown, resBody: unknown): Conversation {
       isRecord(reqBody) && typeof reqBody.model === "string"
         ? reqBody.model
         : null,
+    inputMessageCount: msgs.length,
     msgs,
     usage: null,
     stream: false,
@@ -91,6 +92,7 @@ export function detectAndParse(record: TraceRecord): Conversation {
     model: responseModel ?? reqParsed.model,
     sys: reqParsed.sys,
     tool: reqParsed.tool,
+    inputMessageCount: reqParsed.msgs.length,
     msgs,
     usage: responseUsage,
     stream: reqParsed.stream,
@@ -134,6 +136,14 @@ export interface LatencyInfo {
 }
 
 export function extractLatency(record: TraceRecord): LatencyInfo | null {
+  if (record.firstTokenAt == null || record.lastTokenAt == null || record.requestSentAt == null) return null;
+  return calculateLatency(record, detectAndParse(record).usage?.outputTokens);
+}
+
+export function calculateLatency(
+  record: Pick<TraceRecord, "requestSentAt" | "firstTokenAt" | "lastTokenAt">,
+  outputTokens?: number | null,
+): LatencyInfo | null {
   if (
     record.requestSentAt === undefined ||
     record.firstTokenAt === undefined ||
@@ -144,9 +154,6 @@ export function extractLatency(record: TraceRecord): LatencyInfo | null {
 
   const ttft = record.firstTokenAt - record.requestSentAt;
   const totalDuration = record.lastTokenAt - record.requestSentAt;
-
-  const parsed = detectAndParse(record);
-  const outputTokens = parsed?.usage?.outputTokens ?? null;
 
   let tpot: number | null = null;
   if (typeof outputTokens === "number" && outputTokens > 0) {

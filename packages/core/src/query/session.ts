@@ -11,31 +11,32 @@ import type {
   DurationStats,
   TimelineRecord,
 } from "./types.js";
-import { extractLatency } from "../parse/detect.js";
+import { matchToolExecutions, type ToolExecution } from "../format/tool-execution.js";
+import { calculateLatency } from "../parse/detect.js";
 
-function blockKey(block: Block): string {
-  switch (block.type) {
-    case "text":
-      return `text:${block.text.slice(0, 50)}`;
-    case "thinking":
-      return `thinking:${block.thinking.slice(0, 50)}`;
-    case "td":
-      return `td:${block.name}`;
-    case "tc":
-      return `tc:${block.id}:${block.name}`;
-    case "tr":
-      return `tr:${block.toolCallId}`;
-    case "image":
-      return `image:${JSON.stringify(block.source).slice(0, 50)}`;
-    case "other":
-      return `other:${JSON.stringify(block.raw).slice(0, 50)}`;
-    default:
-      return `unknown`;
+// Compare full payloads, counting duplicates. A tool can keep its name and
+// call ID while its schema, arguments or result change.
+function difference(current: Block[], previous: Block[]): Block[] {
+  const counts = new Map<string, number>();
+  for (const block of previous) {
+    const key = JSON.stringify(block);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
+  return current.filter(block => {
+    const key = JSON.stringify(block);
+    const count = counts.get(key) ?? 0;
+    if (!count) return true;
+    counts.set(key, count - 1);
+    return false;
+  });
 }
 
-function msgKey(msg: Entry): string {
-  return `${msg.id}:${msg.role ?? ""}`;
+function compareEntry(prev?: Entry, curr?: Entry): EntryDelta | undefined {
+  const before = prev?.blocks ?? [];
+  const after = curr?.blocks ?? [];
+  const added = difference(after, before);
+  const removed = difference(before, after);
+  if (added.length || removed.length) return { id: (curr ?? prev)!.id, added, removed };
 }
 
 export function diffConversations(
@@ -46,70 +47,26 @@ export function diffConversations(
 ): RequestChange {
   const delta: Delta = { msgs: [] };
 
-  if (prev.sys && curr.sys) {
-    const prevKeys = new Set(prev.sys.blocks.map(blockKey));
-    const currKeys = new Set(curr.sys.blocks.map(blockKey));
-    const added = curr.sys.blocks.filter((b) => !prevKeys.has(blockKey(b)));
-    const removed = prev.sys.blocks.filter((b) => !currKeys.has(blockKey(b)));
-    if (added.length > 0 || removed.length > 0) {
-      delta.sys = { id: prev.sys.id, added, removed };
-    }
-  } else if (!prev.sys && curr.sys) {
-    delta.sys = { id: curr.sys.id, added: curr.sys.blocks, removed: [] };
-  } else if (prev.sys && !curr.sys) {
-    delta.sys = { id: prev.sys.id, added: [], removed: prev.sys.blocks };
-  }
+  const sys = compareEntry(prev.sys, curr.sys);
+  const tool = compareEntry(prev.tool, curr.tool);
+  if (sys) delta.sys = sys;
+  if (tool) delta.tool = tool;
 
-  if (prev.tool && curr.tool) {
-    const prevKeys = new Set(prev.tool.blocks.map(blockKey));
-    const currKeys = new Set(curr.tool.blocks.map(blockKey));
-    const added = curr.tool.blocks.filter((b) => !prevKeys.has(blockKey(b)));
-    const removed = prev.tool.blocks.filter((b) => !currKeys.has(blockKey(b)));
-    if (added.length > 0 || removed.length > 0) {
-      delta.tool = { id: prev.tool.id, added, removed };
-    }
-  } else if (!prev.tool && curr.tool) {
-    delta.tool = { id: curr.tool.id, added: curr.tool.blocks, removed: [] };
-  } else if (prev.tool && !curr.tool) {
-    delta.tool = { id: prev.tool.id, added: [], removed: prev.tool.blocks };
-  }
-
-  const prevMsgKeys = new Map<string, Entry>();
+  // Stable IDs are content-based, so identical messages may occur more than once.
+  const remaining = new Map<string, Entry[]>();
   for (const msg of prev.msgs) {
-    prevMsgKeys.set(msgKey(msg), msg);
+    const key = JSON.stringify([msg.role, msg.id]);
+    const entries = remaining.get(key) ?? [];
+    entries.push(msg);
+    remaining.set(key, entries);
   }
-
-  const currMsgKeys = new Map<string, Entry>();
   for (const msg of curr.msgs) {
-    currMsgKeys.set(msgKey(msg), msg);
+    const before = remaining.get(JSON.stringify([msg.role, msg.id]))?.shift();
+    const diff = compareEntry(before, msg);
+    if (diff) delta.msgs.push(diff);
   }
-
-  for (const currMsg of curr.msgs) {
-    const key = msgKey(currMsg);
-    const prevMsg = prevMsgKeys.get(key);
-
-    if (!prevMsg) {
-      delta.msgs.push({ id: currMsg.id, added: currMsg.blocks, removed: [] });
-    } else {
-      const prevBlockKeys = new Set(prevMsg.blocks.map(blockKey));
-      const currBlockKeys = new Set(currMsg.blocks.map(blockKey));
-      const added = currMsg.blocks.filter(
-        (b) => !prevBlockKeys.has(blockKey(b)),
-      );
-      const removed = prevMsg.blocks.filter(
-        (b) => !currBlockKeys.has(blockKey(b)),
-      );
-      if (added.length > 0 || removed.length > 0) {
-        delta.msgs.push({ id: currMsg.id, added, removed });
-      }
-    }
-  }
-
-  for (const prevMsg of prev.msgs) {
-    const key = msgKey(prevMsg);
-    if (!currMsgKeys.has(key)) {
-      delta.msgs.push({ id: prevMsg.id, added: [], removed: prevMsg.blocks });
-    }
+  for (const entries of remaining.values()) {
+    for (const msg of entries) delta.msgs.push({ id: msg.id, added: [], removed: msg.blocks });
   }
 
   const isUserCall = checkIsUserCall(requestMsgs ?? extractRequestMsgs(curr));
@@ -148,12 +105,13 @@ function checkIsUserCall(msgs: Entry[]): boolean {
   if (msgs.length === 0) return false;
   const lastMsg = msgs[msgs.length - 1];
   if (!lastMsg.blocks || lastMsg.blocks.length === 0) return false;
-  if (lastMsg.role === "tool") return false;
+  if (lastMsg.role !== "user") return false;
   if (lastMsg.blocks.some((b) => b.type === "tr" || b.type === "tc")) return false;
   return lastMsg.blocks.some((b) => b.type === "text" || b.type === "image");
 }
 
 function extractRequestMsgs(conv: Conversation): Entry[] {
+  if (conv.inputMessageCount != null) return conv.msgs.slice(0, conv.inputMessageCount);
   return conv.msgs.filter((m) => m.role !== "assistant");
 }
 
@@ -174,7 +132,7 @@ export function buildSessionTimeline(
     if (prevRequestAt && requestAt) {
       const prevTime = new Date(prevRequestAt).getTime();
       const currTime = new Date(requestAt).getTime();
-      interRequestDuration = currTime - prevTime;
+      if (currTime >= prevTime) interRequestDuration = currTime - prevTime;
     }
 
     let change: RequestChange;
@@ -200,8 +158,9 @@ export function buildSessionTimeline(
 
 export function buildSessionMetadata(
   sessionId: string,
-  records: { id: number; record?: TraceRecord; parsed: Conversation; requestAt?: string; responseAt?: string }[],
+  records: { id: number; record?: TraceRecord; timing?: Pick<TraceRecord, "requestSentAt" | "firstTokenAt" | "lastTokenAt">; parsed: Conversation; requestAt?: string; responseAt?: string }[],
   folderPath?: string,
+  tools: ToolExecution[] = [],
 ): SessionMetadata {
   let inputMissTokens = 0;
   let inputHitTokens = 0;
@@ -210,12 +169,11 @@ export function buildSessionMetadata(
   const ttftValues: number[] = [];
   const tpotValues: number[] = [];
 
-  const requestAtValues: string[] = [];
-  const responseAtValues: string[] = [];
-  const requestDurations: number[] = [];
-  const isUserCallList: boolean[] = [];
-
-  let prevResponseAtTime: number | null = null;
+  let first = Infinity;
+  let last = -Infinity;
+  let totalRequestDuration = 0;
+  let agentGap = 0;
+  let previousEnd: number | undefined;
 
   for (const rec of records) {
     const usage = rec.parsed.usage;
@@ -225,28 +183,39 @@ export function buildSessionMetadata(
       outputTokens += usage.outputTokens ?? 0;
     }
 
-    if (rec.record) {
-      const latency = extractLatency(rec.record);
+    const timing = rec.timing ?? rec.record;
+    if (timing) {
+      const latency = calculateLatency(timing, usage?.outputTokens);
       if (latency) {
         if (latency.ttft != null) ttftValues.push(latency.ttft);
         if (latency.tpot != null) tpotValues.push(latency.tpot);
       }
     }
 
-    const effectiveRequestAt = rec.requestAt ?? rec.record?.requestAt;
-    const effectiveResponseAt = rec.responseAt ?? rec.record?.responseAt;
-    if (effectiveRequestAt && effectiveResponseAt) {
-      requestAtValues.push(effectiveRequestAt);
-      responseAtValues.push(effectiveResponseAt);
-      const duration =
-        new Date(effectiveResponseAt).getTime() -
-        new Date(effectiveRequestAt).getTime();
-      requestDurations.push(duration);
-      prevResponseAtTime = new Date(effectiveResponseAt).getTime();
+    const start = Date.parse(rec.requestAt ?? rec.record?.requestAt ?? "");
+    const end = Date.parse(rec.responseAt ?? rec.record?.responseAt ?? "");
+    if (!Number.isFinite(start) || !(end >= start)) continue;
+    first = Math.min(first, start);
+    last = Math.max(last, end);
+    totalRequestDuration += end - start;
+    if (previousEnd != null && !checkIsUserCall(extractRequestMsgs(rec.parsed))) {
+      agentGap += Math.max(0, start - previousEnd);
     }
+    previousEnd = end;
+  }
 
-    const isUser = checkIsUserCall(extractRequestMsgs(rec.parsed));
-    isUserCallList.push(isUser);
+  // Use the same generated calls as the timeline and OTLP. Parallel tools
+  // extend the wall clock boundary, never the sum of HTTP request durations.
+  if (tools.length) {
+    const matches = matchToolExecutions(records.map(({ id, parsed, requestAt, record }) =>
+      ({ id, parsed, requestAt: requestAt ?? record?.requestAt })), tools);
+    for (const slots of matches.values()) {
+      for (const tool of slots) {
+        if (!tool || !(tool.end >= tool.start)) continue;
+        first = Math.min(first, tool.start);
+        last = Math.max(last, tool.end);
+      }
+    }
   }
 
   const totalTokens = inputMissTokens + inputHitTokens + outputTokens;
@@ -275,29 +244,9 @@ export function buildSessionMetadata(
     };
   }
 
-  let durationStats: DurationStats | null = null;
-  if (requestAtValues.length > 0 && responseAtValues.length > 0) {
-    const minRequestAt = requestAtValues.reduce((a, b) => (a < b ? a : b));
-    const maxResponseAt = responseAtValues.reduce((a, b) => (a > b ? a : b));
-    const wallTime =
-      new Date(maxResponseAt).getTime() - new Date(minRequestAt).getTime();
-    const totalRequestDuration = requestDurations.reduce((a, b) => a + b, 0);
-
-    let agentTime = totalRequestDuration;
-    for (let i = 1; i < requestAtValues.length; i++) {
-      if (!isUserCallList[i]) {
-        const prevRespTime = new Date(responseAtValues[i - 1]).getTime();
-        const currReqTime = new Date(requestAtValues[i]).getTime();
-        agentTime += Math.max(0, currReqTime - prevRespTime);
-      }
-    }
-
-    durationStats = {
-      wallTime,
-      agentTime,
-      totalRequestDuration,
-    };
-  }
+  const durationStats: DurationStats | null = last >= first
+    ? { wallTime: last - first, agentTime: totalRequestDuration + agentGap, totalRequestDuration }
+    : null;
 
   return {
     sessionId,

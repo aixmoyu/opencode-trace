@@ -1,22 +1,10 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import { join } from "node:path";
-import { logger, safeRename } from "@opencode-trace/core";
+import { logger, safeRename, store } from "@opencode-trace/core";
+import { release } from "./reservation.js";
 import type { TraceRecord } from "./trace.js";
 
-export interface TimelineEntry {
-  seq: number;
-  url: string;
-  method: string;
-  purpose: string;
-  requestAt: string;
-  responseAt: string | null;
-  status: number;
-  provider: string | null;
-  model: string | null;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  totalDurationMs: number | null;
-}
+export type TimelineEntry = store.TimelineEntry;
 
 export class AsyncWriteQueue {
   private queue: Array<{
@@ -27,6 +15,7 @@ export class AsyncWriteQueue {
     traceDir: string;
     forceFallback?: boolean;
   }> = [];
+  private cacheWrites = new Set<Promise<void>>();
   private writing: boolean = false;
   private closed: boolean = false;
   private defaultTraceDir: string;
@@ -60,7 +49,13 @@ export class AsyncWriteQueue {
       }
       return;
     }
-    this.queue.push({ session, seq, record, timelineEntry, traceDir: targetDir });
+    this.queue.push({
+      session,
+      seq,
+      record,
+      timelineEntry,
+      traceDir: targetDir,
+    });
     if (!this.writing) {
       this.processQueue();
     }
@@ -90,6 +85,7 @@ export class AsyncWriteQueue {
       setTimeout(resolve, 10);
       await promise;
     }
+    await Promise.allSettled(this.cacheWrites);
   }
 
   private async writeBatch(
@@ -102,9 +98,19 @@ export class AsyncWriteQueue {
       forceFallback?: boolean;
     }>,
   ): Promise<void> {
-    await Promise.all(items.map(({ session, seq, record, timelineEntry, traceDir, forceFallback }) =>
-      this.writeOne(session, seq, record, timelineEntry, traceDir, forceFallback)
-    ));
+    await Promise.all(
+      items.map(
+        ({ session, seq, record, timelineEntry, traceDir, forceFallback }) =>
+          this.writeOne(
+            session,
+            seq,
+            record,
+            timelineEntry,
+            traceDir,
+            forceFallback,
+          ),
+      ),
+    );
   }
 
   private async writeOne(
@@ -131,34 +137,54 @@ export class AsyncWriteQueue {
 
       const tmpPath = join(sessionDir, `${seq}.json.tmp`);
       const finalPath = join(sessionDir, `${seq}.json`);
-      await fs.writeFile(tmpPath, JSON.stringify(record, null, 2));
+      if (existsSync(finalPath)) throw new Error("Trace record already exists");
+      await fs.writeFile(tmpPath, JSON.stringify(record, null, 2), {
+        flag: "wx",
+      });
       await safeRename(tmpPath, finalPath);
 
       if (timelineEntry) {
-        await this.appendTimeline(sessionDir, timelineEntry);
+        try {
+          const source = await fs.stat(finalPath);
+          await this.appendTimeline(sessionDir, {
+            ...timelineEntry,
+            ...store.timelineSource(record, source),
+          });
+        } catch (error) {
+          logger.warn("Timeline append failed", { error: String(error) });
+        }
       }
     } catch (err) {
-      await this.writeFallback(session, seq, record, err as Error, traceDir);
+      await this.writeFallback(
+        session,
+        seq,
+        record,
+        err as Error,
+        traceDir,
+      ).catch((error) =>
+        logger.error("Fallback write failed", { error: String(error) }),
+      );
+    } finally {
+      release(join(traceDir, session), seq);
     }
   }
-  /**
-   * Retry rename on Windows transient errors (EACCES, EPERM).
-   * On POSIX rename is atomic and never fails for this reason.
-   * On Windows, antivirus or delayed flush can cause transient lock errors.
-   */
-  /** Fire-and-forget parsed cache write. Never blocks the write queue. */
-  writeParsedCache(session: string, seq: number, parsed: Record<string, unknown>, traceDir?: string): void {
-    const dir = traceDir ?? this.defaultTraceDir;
-    setImmediate(async () => {
-      try {
-        const sessionDir = join(dir, session);
-        await fs.mkdir(sessionDir, { recursive: true });
-        const cachePath = join(sessionDir, `${seq}.parsed`);
-        await fs.writeFile(cachePath, JSON.stringify(parsed));
-      } catch {
-        // fail silently — parsed cache is optional per design spec
-      }
+  writeParsedCache(
+    session: string,
+    seq: number,
+    parsed: Record<string, unknown>,
+    traceDir?: string,
+  ): void {
+    const dir = join(traceDir ?? this.defaultTraceDir, session);
+    const task = (async () => {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(join(dir, seq + ".parsed"), JSON.stringify(parsed), {
+        flag: "wx",
+      });
+    })().catch(() => {
+      /* cache is optional */
     });
+    this.cacheWrites.add(task);
+    void task.finally(() => this.cacheWrites.delete(task));
   }
 
   private async appendTimeline(
@@ -194,6 +220,7 @@ export class AsyncWriteQueue {
         null,
         2,
       ),
+      { flag: "wx" },
     );
     logger.error("Write failed, saved to fallback", {
       filename,

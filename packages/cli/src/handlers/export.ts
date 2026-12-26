@@ -6,6 +6,8 @@ import {
   parseRange,
   inRange,
   findSessionTraceDir,
+  GLOBAL_TRACE_DIR,
+  LOCAL_TRACE_DIR,
 } from "../utils.js";
 import {
   parseCollapse,
@@ -40,6 +42,30 @@ export async function cmdExport(args: string[]): Promise<void> {
   const formatType = (flags.format as string) || "json";
   const compact = flags.compact === true;
   const exportType = flags.type as string;
+  if (exportType === "raw" && flags.req) {
+    console.error(
+      "Warning: -r parameter is not applicable for raw export type",
+    );
+  }
+
+  if (exportType === "raw") {
+    try {
+      const buffer = await store.exportSessionZip(sessionId, {
+        traceDir,
+        globalDir: GLOBAL_TRACE_DIR,
+        localDir: LOCAL_TRACE_DIR,
+      });
+      const outputPath = resolve(flags.output as string);
+      writeFileSync(outputPath, buffer);
+
+      console.log(JSON.stringify({ success: true, path: outputPath }));
+      return;
+    } catch (e) {
+      console.error(`Failed to export: ${(e as Error).message}`);
+      process.exit(1);
+    }
+  }
+
   const records = store.getSessionRecords(sessionId, { traceDir });
 
   if (records.length === 0) {
@@ -50,22 +76,32 @@ export async function cmdExport(args: string[]): Promise<void> {
   const lastReqId = records[records.length - 1].id;
   const range = flags.req ? parseRange(flags.req as string, lastReqId) : null;
 
-  if (exportType === "raw" && flags.req) {
-    console.error(
-      "Warning: -r parameter is not applicable for raw export type",
-    );
-  }
-
   let data: unknown;
 
   switch (exportType) {
+    case "otlp": {
+      if (formatType !== "json") {
+        console.error("OTLP export requires JSON");
+        process.exit(1);
+      }
+      data = format.exportOtlp(
+        sessionId,
+        records,
+        store.readToolExecutions(sessionId, traceDir),
+        id => inRange(id, range),
+      );
+      break;
+    }
     case "metadata": {
       const parsedRecords = records.map((rec) => ({
         id: rec.id,
+        record: rec,
         parsed: parse.detectAndParse(rec),
       }));
 
-      data = query.buildSessionMetadata(sessionId, parsedRecords);
+      data = query.buildSessionMetadata(
+        sessionId, parsedRecords, undefined, store.readToolExecutions(sessionId, traceDir),
+      );
       const sessionMeta = store.readSessionMetadata(sessionId, traceDir);
       if (sessionMeta) {
         (data as any).createdAt =
@@ -142,20 +178,6 @@ export async function cmdExport(args: string[]): Promise<void> {
 
       writeCollapsedExport(outputPath, result, formatType);
       return;
-    }
-
-    case "raw": {
-      try {
-        const buffer = await store.exportSessionZip(sessionId, { traceDir });
-        const outputPath = resolve(flags.output as string);
-        writeFileSync(outputPath, buffer);
-
-        console.log(JSON.stringify({ success: true, path: outputPath }));
-        return;
-      } catch (e) {
-        console.error(`Failed to export: ${(e as Error).message}`);
-        process.exit(1);
-      }
     }
 
     default:

@@ -526,7 +526,7 @@ describe("TracePlugin - session metadata operations via ConfigManager", () => {
 });
 
 describe("TracePlugin - config corruption recovery", () => {
-  test("initStateManager falls back to defaults when config.json is invalid JSON", async () => {
+  test("initStateManager pauses unknown scopes when config.json is invalid JSON", async () => {
     const globalDir = mkdtempSync(join(tmpdir(), "plugin-corrupt-g-"));
     const localDir = mkdtempSync(join(tmpdir(), "plugin-corrupt-l-"));
     try {
@@ -549,7 +549,8 @@ describe("TracePlugin - config corruption recovery", () => {
       await p.initStateManager();
 
       const gcm = p.getGlobalConfigManager()!;
-      expect(gcm.getGlobalState("global_trace_enabled")).toBe("true");
+      expect(gcm.getGlobalState("global_trace_enabled")).toBe("false");
+      expect(p.shouldRecord("new-session")).toBe(false);
       expect(gcm.getGlobalState("plugin_enabled")).toBe("true");
       expect(gcm.getStoragePreference()).toBe("global");
       expect(errorSpy).toHaveBeenCalled();

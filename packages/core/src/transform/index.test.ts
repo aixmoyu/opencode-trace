@@ -605,7 +605,7 @@ describe("sseAnthropicParse", () => {
       'data: {"type":"message_stop"}\n\n';
     const result = sseAnthropicParse(raw);
     expect(result.usage).toEqual({
-      inputMissTokens: 45,
+      inputMissTokens: 50,
       inputHitTokens: 5,
       outputTokens: 10,
     });
@@ -672,7 +672,7 @@ describe("sseAnthropicParse", () => {
     expect(result.messages).toHaveLength(1);
     expect(textOf(result.messages[0].blocks)).toBe("hi");
     expect(result.usage).toEqual({
-      inputMissTokens: 50,
+      inputMissTokens: 110,
       inputHitTokens: 50,
       outputTokens: null,
     });

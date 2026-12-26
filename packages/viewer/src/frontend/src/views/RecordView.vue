@@ -78,7 +78,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { requestKind } from "../utils/trajectory";
+import { ref, computed, watch } from "vue";
 import { api } from "../composables/useApi";
 import { useSSE } from "../composables/useSSE";
 import {
@@ -101,6 +102,8 @@ const props = defineProps<{
 }>();
 
 interface RecordData {
+  purpose?: string;
+  error?: { message: string };
   id: number;
   requestAt?: string;
   responseAt?: string;
@@ -249,7 +252,7 @@ const metadataSections = computed(() => {
 
   requestItems.push({
     key: "Type",
-    value: isUserCall.value ? "USER" : "AGENT",
+    value: requestKind(record.value?.purpose, isUserCall.value),
   });
 
   sections.push({
@@ -312,7 +315,9 @@ const metadataSections = computed(() => {
   return sections;
 });
 
+let generation = 0;
 async function loadRecord() {
+  const current = ++generation;
   loading.value = true;
   error.value = "";
   try {
@@ -331,6 +336,7 @@ async function loadRecord() {
       ),
     ]);
 
+    if (current !== generation) return;
     record.value = rec;
     parsed.value = prs;
     session.value = sess.session || {};
@@ -338,24 +344,31 @@ async function loadRecord() {
     const changes = tl.changes || [];
     changeData.value = changes.find((c) => c.requestId === rec.id) || null;
   } catch (e) {
+    if (current !== generation) return;
     error.value = `Failed to load record: ${esc((e as Error).message)}`;
   } finally {
-    loading.value = false;
+    if (current === generation) loading.value = false;
   }
 }
 
 
 const { refreshKey } = useSSE();
 
-watch(refreshKey, () => {
-  loadRecord();
+watch([() => props.sessionId, () => props.recordId, refreshKey], loadRecord, {
+  immediate: true,
 });
-onMounted(loadRecord);
 </script>
 
 <style scoped>
+.container {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .view-toggle {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   margin-top: 16px;
   margin-bottom: 16px;
   width: fit-content;
@@ -387,5 +400,16 @@ onMounted(loadRecord);
 
 .record-view-content {
   margin-top: 8px;
+}
+@media (max-width: 520px) {
+  .view-toggle {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .view-toggle button {
+    padding: 10px 4px;
+    font-size: 14px;
+  }
 }
 </style>

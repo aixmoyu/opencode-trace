@@ -206,4 +206,18 @@ describe("FallbackReconciler", () => {
 
     expect(slow.stats().runs).toBe(runsBefore);
   });
+  test("reclaims a legacy orphan and an exited owner but leaves a live process alone", async () => {
+    const session="recover-me";
+    const dir=join(tempDir,session);
+    await fs.mkdir(dir);
+    for (const [seq,owner] of [[1,""],[2,"2147483647"],[3,String(process.pid)]] as const) {
+      await writeFallbackFile(tempDir, session, seq);
+      await fs.writeFile(join(dir,seq+".pending"),owner);
+    }
+    expect((await reconciler.reconcile()).recovered).toBe(2);
+    expect((await reconciler.reconcile()).recovered).toBe(0);
+    expect(readdirSync(dir).filter(name=>/^\d+\.json$/.test(name)).sort()).toEqual(["1.json","2.json"]);
+    expect(readFileSync(join(dir,"3.pending"),"utf8")).toBe(String(process.pid));
+    expect(readdirSync(join(tempDir,"fallback"))).toHaveLength(1);
+  });
 });

@@ -27,6 +27,7 @@ export const TraceRecordSchema = z.object({
   request: TraceRequestSchema,
   response: TraceResponseSchema.nullable(),
   error: TraceErrorSchema.nullable(),
+  captureWarning: z.string().optional(),
   requestSentAt: z.number().optional(),
   firstTokenAt: z.number().optional(),
   lastTokenAt: z.number().optional(),

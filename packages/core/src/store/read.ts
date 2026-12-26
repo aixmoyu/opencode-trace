@@ -1,3 +1,4 @@
+import { parseTimelineIndex } from "./timeline.js";
 import {
   readdirSync,
   readFileSync,
@@ -10,7 +11,8 @@ import { getTraceDir as getDefaultTraceDir } from "../paths.js";
 import type { TraceRecord } from "../types.js";
 import { ConfigManager, getConfigManager, hasConfigManager } from "../state/index.js";
 import { TraceRecordSchema } from "../schemas/types.js";
-import { SessionMetadataFileSchema } from "../schemas/store-types.js";
+import { isSessionId, readSessionMetadata, sessionStorage } from "./location.js";
+export { readSessionMetadata } from "./location.js";
 import { PARSED_CACHE_VERSION } from "../parse/index.js";
 import { logger } from "../logger.js";
 import { ReadCache } from "../cache/read-cache.js";
@@ -39,12 +41,12 @@ function parsedCacheKey(traceDir: string, sessionId: string, seq: number): strin
 function sseCacheKey(traceDir: string, sessionId: string, seq: number): string {
   return `s:${traceDir}:${sessionId}:${seq}`;
 }
-function timelineCacheKey(traceDir: string, sessionId: string): string {
-  return `t:${traceDir}:${sessionId}`;
-}
-
 function sessionPrefix(traceDir: string, sessionId: string): string {
   return `:${traceDir}:${sessionId}`;
+}
+
+export function invalidateParsedCache(traceDir: string, sessionId: string, seq: number) {
+  readCache.invalidate(parsedCacheKey(traceDir, sessionId, seq));
 }
 
 export function invalidateReadCacheForSeq(
@@ -53,9 +55,8 @@ export function invalidateReadCacheForSeq(
   seq: number,
 ): void {
   readCache.invalidate(recordCacheKey(traceDir, sessionId, seq));
-  readCache.invalidate(parsedCacheKey(traceDir, sessionId, seq));
+  invalidateParsedCache(traceDir, sessionId, seq);
   readCache.invalidate(sseCacheKey(traceDir, sessionId, seq));
-  readCache.invalidate(timelineCacheKey(traceDir, sessionId));
 }
 
 export function invalidateReadCacheForSession(traceDir: string, sessionId: string): void {
@@ -88,11 +89,11 @@ export interface SessionMetaWithScope extends SessionMeta {
 }
 
 export interface SessionTreeNodeWithScope extends SessionMetaWithScope {
-  children: SessionMetaWithScope[];
+  children: SessionTreeNodeWithScope[];
 }
 
 export interface SessionTreeNode extends SessionMeta {
-  children: SessionMeta[];
+  children: SessionTreeNode[];
 }
 
 export interface TimelineEntry {
@@ -108,6 +109,10 @@ export interface TimelineEntry {
   inputTokens: number | null;
   outputTokens: number | null;
   totalDurationMs: number | null;
+  firstChunkMs?: number;
+  sourceMtimeMs?: number;
+  sourceSize?: number;
+  timing?: Pick<TraceRecord, "requestSentAt" | "firstTokenAt" | "lastTokenAt">;
 }
 
 export interface SessionMetadataFile {
@@ -176,7 +181,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
   const entries = safeReaddirWithTypes(base);
   const sessions: SessionMeta[] = [];
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || !isSessionId(entry.name)) continue;
       const full = join(base, entry.name);
       try {
 
@@ -208,25 +213,14 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
         if (existsSync(ndjsonPath)) {
           try {
             const raw = readFileSync(ndjsonPath, "utf-8");
-            const lines = raw.split("\n").filter((l) => l.trim());
-            if (lines.length > 0) {
-              requestCount = lines.length;
+            const entries = parseTimelineIndex(raw, readdirSync(full), full);
+            if (entries.length) {
+              requestCount = entries.length;
               usedNdjson = true;
-              let lastResponseAt: string | null = null;
-              for (const line of lines) {
-                try {
-                  const entry = JSON.parse(line) as { requestAt?: string; responseAt?: string | null };
-                  if (entry.requestAt && (!createdAt || entry.requestAt < createdAt)) {
-                    createdAt = entry.requestAt;
-                  }
-                  if (entry.responseAt && (!lastResponseAt || entry.responseAt > lastResponseAt)) {
-                    lastResponseAt = entry.responseAt;
-                  }
-                } catch {
-                  // skip malformed line
-                }
+              for (const entry of entries) {
+                if (!createdAt || entry.requestAt < createdAt) createdAt = entry.requestAt;
+                if (entry.responseAt && (!updatedAt || entry.responseAt > updatedAt)) updatedAt = entry.responseAt;
               }
-              updatedAt = lastResponseAt;
             }
           } catch {
             // ndjson unreadable, fall through to JSON file scan
@@ -238,7 +232,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
           const files = safeReaddir(full).filter(
             (f) => /^\d+\.json$/.test(f),
           );
-          if (files.length === 0 && !title) continue;
+          if (files.length === 0 && !readSessionMetadata(entry.name, base)) continue;
           requestCount = files.length;
 
           for (const f of files) {
@@ -304,7 +298,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
 
   const sessions: SessionMeta[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || !isSessionId(entry.name)) continue;
     const full = join(base, entry.name);
     try {
       let title: string | undefined;
@@ -333,25 +327,14 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
       const ndjsonPath = join(full, "timeline.ndjson");
       try {
         const raw = await readFile(ndjsonPath, "utf-8");
-        const lines = raw.split("\n").filter((l) => l.trim());
-        if (lines.length > 0) {
-          requestCount = lines.length;
+        const entries = parseTimelineIndex(raw, await readdir(full), full);
+        if (entries.length) {
+          requestCount = entries.length;
           usedNdjson = true;
-          let lastResponseAt: string | null = null;
-          for (const line of lines) {
-            try {
-              const entry = JSON.parse(line) as { requestAt?: string; responseAt?: string | null };
-              if (entry.requestAt && (!createdAt || entry.requestAt < createdAt)) {
-                createdAt = entry.requestAt;
-              }
-              if (entry.responseAt && (!lastResponseAt || entry.responseAt > lastResponseAt)) {
-                lastResponseAt = entry.responseAt;
-              }
-            } catch {
-              // skip malformed line
-            }
+          for (const entry of entries) {
+            if (!createdAt || entry.requestAt < createdAt) createdAt = entry.requestAt;
+            if (entry.responseAt && (!updatedAt || entry.responseAt > updatedAt)) updatedAt = entry.responseAt;
           }
-          updatedAt = lastResponseAt;
         }
       } catch {
         // ndjson unreadable, fall through to JSON file scan
@@ -365,7 +348,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
         } catch {
           files = [];
         }
-        if (files.length === 0 && !title) continue;
+        if (files.length === 0 && !readSessionMetadata(entry.name, base)) continue;
         requestCount = files.length;
 
         for (const f of files) {
@@ -407,23 +390,29 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
   );
 }
 
-export function listSessionsTree(options?: StoreOptions): SessionTreeNode[] {
-  const sessions = listSessions(options);
-  const tree: SessionTreeNode[] = [];
+type Node<T> = T & { children: Node<T>[] };
 
-  for (const session of sessions) {
-    if (!session.parentID) {
-      const node: SessionTreeNode = {
-        ...session,
-        children: sessions.filter((s) => s.parentID === session.id),
-      };
-      tree.push(node);
+function buildTree<T extends SessionMeta>(sessions: T[]): Node<T>[] {
+  const nodes = new Map<string, Node<T>>();
+  for (const session of sessions) nodes.set(session.id, { ...session, children: [] });
+  const roots: Node<T>[] = [];
+  for (const node of nodes.values()) {
+    const parent = node.parentID && nodes.get(node.parentID);
+    // Keep an orphan accessible and never produce a circular API response.
+    const seen = new Set([node.id]);
+    let ancestor = parent;
+    while (ancestor && !seen.has(ancestor.id)) {
+      seen.add(ancestor.id);
+      ancestor = ancestor.parentID && nodes.get(ancestor.parentID);
     }
+    if (!parent || ancestor) roots.push(node);
+    else parent.children.push(node);
   }
+  return roots.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+}
 
-  return tree.sort((a, b) =>
-    (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-  );
+export function listSessionsTree(options?: StoreOptions): SessionTreeNode[] {
+  return buildTree(listSessions(options));
 }
 
 export function getSessionRecords(
@@ -510,6 +499,10 @@ export function getRecord(
   options?: StoreOptions,
 ): TraceRecord | null {
   const traceDir = resolveDir(options);
+  if (!existsSync(join(traceDir, sessionId, recordId + ".json"))) {
+    invalidateReadCacheForSeq(traceDir, sessionId, recordId);
+    return readRecordUncached(sessionId, recordId, traceDir);
+  }
   return readCache.get(recordCacheKey(traceDir, sessionId, recordId), () =>
     readRecordUncached(sessionId, recordId, traceDir),
   ) as TraceRecord | null;
@@ -575,32 +568,14 @@ export function readTimelineIndex(
   options?: StoreOptions,
 ): TimelineEntry[] {
   const traceDir = resolveDir(options);
-  return readCache.get(timelineCacheKey(traceDir, sessionId), () =>
-    readTimelineIndexUncached(sessionId, traceDir),
-  ) as TimelineEntry[];
-}
-
-function readTimelineIndexUncached(
-  sessionId: string,
-  traceDir: string,
-): TimelineEntry[] {
   const sessionDir = join(traceDir, sessionId);
   const indexPath = join(sessionDir, "timeline.ndjson");
   if (!existsSync(indexPath)) return [];
 
-  const entries: TimelineEntry[] = [];
   try {
-    const raw = readFileSync(indexPath, "utf-8");
-    const lines = raw.split("\n");
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const entry = JSON.parse(line) as TimelineEntry;
-        entries.push(entry);
-      } catch {
-        // skip malformed lines
-      }
-    }
+    const entries = parseTimelineIndex(readFileSync(indexPath, "utf-8"), readdirSync(sessionDir), sessionDir);
+    if (!entries.length) invalidateReadCacheForSession(traceDir, sessionId);
+    return entries;
   } catch (err) {
     logger.error("Failed to read timeline index", {
       sessionId,
@@ -608,7 +583,7 @@ function readTimelineIndexUncached(
       error: String(err),
     });
   }
-  return entries;
+  return [];
 }
 
 export function getCachedParsed(
@@ -617,6 +592,7 @@ export function getCachedParsed(
   options?: StoreOptions,
 ): Record<string, unknown> | null {
   const traceDir = resolveDir(options);
+  if (!existsSync(join(traceDir, sessionId, seq + ".json"))) return null;
   return readCache.get(parsedCacheKey(traceDir, sessionId, seq), () =>
     getCachedParsedUncached(sessionId, seq, traceDir),
   ) as Record<string, unknown> | null;
@@ -633,13 +609,7 @@ function getCachedParsedUncached(
 
   try {
     const jsonPath = join(sessionDir, `${seq}.json`);
-    if (existsSync(jsonPath)) {
-      const cacheStat = statSync(cachePath);
-      const jsonStat = statSync(jsonPath);
-      if (cacheStat.mtimeMs < jsonStat.mtimeMs) {
-        return null;
-      }
-    }
+    if (statSync(cachePath).mtimeMs < statSync(jsonPath).mtimeMs) return null;
 
     const raw = readFileSync(cachePath, "utf-8");
     const data = JSON.parse(raw) as Record<string, unknown>;
@@ -661,141 +631,40 @@ function getCachedParsedUncached(
   }
 }
 
-export function readSessionMetadata(
-  sessionId: string,
-  traceDir: string,
-): SessionMetadataFile | null {
-  const sessionDir = join(traceDir, sessionId);
-  const metadataPath = join(sessionDir, "metadata.json");
-  if (!existsSync(metadataPath)) {
-    return null;
-  }
-  try {
-    const content = readFileSync(metadataPath, "utf-8");
-    const parsed = SessionMetadataFileSchema.safeParse(JSON.parse(content));
-    if (parsed.success) {
-      parsed.data.sessionId = sessionId;
-      return parsed.data;
-    }
-    return null;
-  } catch (err) {
-    logger.error("Failed to read session metadata", {
-      sessionId,
-      metadataPath,
-      error: String(err),
-    });
-    return null;
-  }
-}
-
-export function listSessionsFromBothDirs(
-  options: BothDirsOptions,
+function mergeSessions(
+  {globalDir, localDir}: BothDirsOptions,
+  global: SessionMeta[],
+  local: SessionMeta[],
 ): SessionMetaWithScope[] {
-  const { globalDir, localDir } = options;
-
-  const globalSessions = listSessions({ traceDir: globalDir }).map((s) => ({
-    ...s,
-    scope: "global" as const,
-  }));
-
-  if (!localDir) {
-    return globalSessions;
+  const sessions = new Map<string, SessionMetaWithScope>();
+  for (const session of global) sessions.set(session.id, { ...session, scope: "global" });
+  for (const session of local) {
+    if (sessions.has(session.id) && localDir &&
+        sessionStorage(session.id, globalDir, localDir) === "global") continue;
+    sessions.set(session.id, { ...session, scope: "local" });
   }
-
-  const localSessions = listSessions({ traceDir: localDir }).map((s) => ({
-    ...s,
-    scope: "local" as const,
-  }));
-
-  const sessionMap = new Map<string, SessionMetaWithScope>();
-
-  for (const session of globalSessions) {
-    sessionMap.set(session.id, session);
-  }
-
-  for (const session of localSessions) {
-    sessionMap.set(session.id, session);
-  }
-
-  return Array.from(sessionMap.values()).sort((a, b) =>
-    (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-  );
+  return [...sessions.values()].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 }
 
-export function listSessionsTreeFromBothDirs(
-  options: BothDirsOptions,
-): SessionTreeNodeWithScope[] {
-  const sessions = listSessionsFromBothDirs(options);
-  const tree: SessionTreeNodeWithScope[] = [];
-
-  for (const session of sessions) {
-    if (!session.parentID) {
-      const children = sessions.filter((s) => s.parentID === session.id);
-      const node: SessionTreeNodeWithScope = {
-        ...session,
-        children,
-      };
-      tree.push(node);
-    }
-  }
-
-  return tree.sort((a, b) =>
-    (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-  );
+export function listSessionsFromBothDirs(options: BothDirsOptions): SessionMetaWithScope[] {
+  const {globalDir, localDir} = options;
+  return mergeSessions(options, listSessions({ traceDir: globalDir }),
+    localDir && localDir !== globalDir ? listSessions({ traceDir: localDir }) : []);
 }
 
-export async function listSessionsFromBothDirsAsync(
-  options: BothDirsOptions,
-): Promise<SessionMetaWithScope[]> {
-  const { globalDir, localDir } = options;
-
-  const globalSessions = (await listSessionsAsync({ traceDir: globalDir })).map((s) => ({
-    ...s,
-    scope: "global" as const,
-  }));
-
-  if (!localDir) {
-    return globalSessions;
-  }
-
-  const localSessions = (await listSessionsAsync({ traceDir: localDir })).map((s) => ({
-    ...s,
-    scope: "local" as const,
-  }));
-
-  const sessionMap = new Map<string, SessionMetaWithScope>();
-
-  for (const session of globalSessions) {
-    sessionMap.set(session.id, session);
-  }
-
-  for (const session of localSessions) {
-    sessionMap.set(session.id, session);
-  }
-
-  return Array.from(sessionMap.values()).sort((a, b) =>
-    (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-  );
+export function listSessionsTreeFromBothDirs(options: BothDirsOptions): SessionTreeNodeWithScope[] {
+  return buildTree(listSessionsFromBothDirs(options));
 }
 
-export async function listSessionsTreeFromBothDirsAsync(
-  options: BothDirsOptions,
-): Promise<SessionTreeNodeWithScope[]> {
-  const sessions = await listSessionsFromBothDirsAsync(options);
-  const tree: SessionTreeNodeWithScope[] = [];
+export async function listSessionsFromBothDirsAsync(options: BothDirsOptions): Promise<SessionMetaWithScope[]> {
+  const {globalDir, localDir} = options;
+  const [global, local] = await Promise.all([
+    listSessionsAsync({ traceDir: globalDir }),
+    localDir && localDir !== globalDir ? listSessionsAsync({ traceDir: localDir }) : [],
+  ]);
+  return mergeSessions(options, global, local);
+}
 
-  for (const session of sessions) {
-    if (!session.parentID) {
-      const children = sessions.filter((s) => s.parentID === session.id);
-      const node: SessionTreeNodeWithScope = {
-        ...session,
-        children,
-      };
-      tree.push(node);
-    }
-  }
-
-  return tree.sort((a, b) =>
-    (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""),
-  );
+export async function listSessionsTreeFromBothDirsAsync(options: BothDirsOptions): Promise<SessionTreeNodeWithScope[]> {
+  return buildTree(await listSessionsFromBothDirsAsync(options));
 }

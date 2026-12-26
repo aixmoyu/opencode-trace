@@ -8,36 +8,12 @@ import type {
 import { tool } from "@opencode-ai/plugin";
 import type { Event, Session, Part } from "@opencode-ai/sdk";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { logger } from "@opencode-trace/core";
 import { TracePlugin } from "./plugin-instance.js";
 
-export interface TraceRequest {
-  method: string;
-  url: string;
-  headers: Record<string, string>;
-  body: unknown;
-}
-
-export interface TraceResponse {
-  status: number;
-  statusText: string;
-  headers: Record<string, string>;
-  body: unknown;
-}
-
-export interface TraceRecord {
-  id: number;
-  purpose: string;
-  requestAt: string;
-  responseAt: string;
-  request: TraceRequest;
-  response: TraceResponse | null;
-  error: { message: string; stack?: string } | null;
-  requestSentAt?: number;
-  firstTokenAt?: number;
-  lastTokenAt?: number;
-}
+import { formatStatus, runTraceCommand } from "./commands.js";
+import { setup } from "./v2.js";
+export type { TraceRequest, TraceResponse, TraceRecord } from "@opencode-trace/core";
 
 let testPlugin: TracePlugin | null = null;
 
@@ -54,26 +30,12 @@ export function _getTestPlugin(): TracePlugin | null {
   return testPlugin;
 }
 
-function formatStatus(instance: TracePlugin, sessionId?: string): string {
-  const status = instance.getScopeStatus(sessionId);
-  const lines = [
-    `Trace Status:`,
-    `  Global  : ${status.globalEnabled ? "ON" : "OFF"}`,
-    `  Local   : ${status.localEnabled ? "ON" : "OFF"}`,
-    `  Session : ${status.sessionEnabled === null ? "not set" : status.sessionEnabled ? "ON" : "OFF"}`,
-    `  Effective: ${status.effectiveEnabled ? "RECORDING" : "PAUSED"}`,
-    `  Storage : ${status.storageLocation} (${status.storageLocation === "global" ? status.globalDir : status.localDir})`,
-  ];
-  return lines.join("\n");
-}
-
 const plugin: Plugin = async (input: PluginInput) => {
-  const globalDir = join(homedir(), ".opencode-trace");
   const localDir = join(input.directory, ".opencode-trace");
-  const instance = new TracePlugin({ globalDir, localDir });
+  const instance = new TracePlugin({ localDir });
 
-  instance.installInterceptor();
   await instance.initStateManager();
+  instance.installInterceptor();
 
   if (!instance.getStateManager()) {
     logger.error("StateManager initialization failed");
@@ -87,6 +49,15 @@ const plugin: Plugin = async (input: PluginInput) => {
     event: async ({ event }: { event: Event }) => {
       if (!instance.getStateManager()) return;
 
+      if (event.type === "message.part.updated") {
+        const part = event.properties.part;
+        // V1 can bypass tool.execute.after when execution throws.
+        if (part.type === "tool" && part.state.status === "error") {
+          await instance.endTool(part.sessionID, part.callID, true, part.state.time.end);
+        }
+        return;
+      }
+
       if (
         event.type === "session.created" ||
         event.type === "session.updated"
@@ -95,21 +66,20 @@ const plugin: Plugin = async (input: PluginInput) => {
 
         if (!instance.shouldRecord(session.id)) return;
 
-        const existing = instance.getStateManager()!.getSession(session.id);
+        const target = instance.managerForDir(instance.resolveTraceDir(session.id))!;
+        const existing = target.getSession(session.id);
         if (!existing) {
-          instance.getStateManager()!.startSession(session.id);
+          target.startSession(session.id);
         }
 
-        instance.getStateManager()!.updateSessionMetadata(session.id, {
+        target.updateSessionMetadata(session.id, {
           title: session.title,
           parentID: session.parentID,
           folderPath: session.directory,
         });
 
         if (session.parentID) {
-          instance
-            .getStateManager()!
-            .addSubSession(session.parentID, session.id);
+          instance.managerForDir(instance.resolveTraceDir(session.parentID))?.addSubSession(session.parentID, session.id);
         }
       }
     },
@@ -120,12 +90,14 @@ const plugin: Plugin = async (input: PluginInput) => {
     ) => {
       if (!instance.getStateManager()) return;
 
+      await instance.endTool(input.sessionID, input.callID);
       if (input.tool === "task") {
         const metadata = output.metadata as Record<string, unknown> | undefined;
         if (metadata && typeof metadata.session_id === "string") {
-          const sm = instance.getStateManager()!;
+          if (!instance.shouldRecord(input.sessionID)) return;
+          const sm = instance.managerForDir(instance.resolveTraceDir(input.sessionID))!;
           sm.addSubSession(input.sessionID, metadata.session_id);
-          sm.updateSessionMetadata(metadata.session_id, {
+          instance.managerForDir(instance.resolveTraceDir(metadata.session_id))?.updateSessionMetadata(metadata.session_id, {
             parentID: input.sessionID,
           });
         }
@@ -162,6 +134,7 @@ const plugin: Plugin = async (input: PluginInput) => {
       _output: { args: unknown },
     ) => {
       if (!instance.getStateManager()) return;
+      await instance.beginTool(input.sessionID, input.callID, input.tool);
       logger.info("tool.execute.before", {
         sessionID: input.sessionID,
         callID: input.callID,
@@ -184,122 +157,7 @@ const plugin: Plugin = async (input: PluginInput) => {
       if (input.command !== "trace") return;
       if (!instance.getStateManager()) return;
 
-      const tokens = input.arguments.split(/\s+/).filter(Boolean);
-      const cmd = tokens[0]?.toLowerCase();
-
-      const hasGlobal = tokens.includes("-g") || tokens.includes("--global");
-      const hasLocal = tokens.includes("-l") || tokens.includes("--local");
-      const hasSession = tokens.includes("-s") || tokens.includes("--session");
-      const dirIdx = tokens.findIndex((t) => t === "-d" || t === "--dir");
-      const dir = dirIdx >= 0 ? tokens[dirIdx + 1]?.toLowerCase() : undefined;
-
-      const anyScope = hasGlobal || hasLocal || hasSession;
-
-      let result = "";
-
-      try {
-        const sm = instance.getStateManager()!;
-        const localCm = instance.getLocalConfigManager();
-
-        if (!cmd || cmd === "help") {
-          result = [
-            "Usage: /trace <on|off|status> [-g] [-l] [-s] [-d global|local]",
-            "",
-            "Commands:",
-            "  on      Enable trace recording",
-            "  off     Disable trace recording",
-            "  status  Show current trace status",
-            "",
-            "Scope flags (can combine multiple):",
-            "  -g, --global   Global scope (all projects, all sessions)",
-            "  -l, --local    Local scope (this project folder)",
-            "  -s, --session  Session scope (current session only)",
-            "  (default: -g if no scope flag given)",
-            "",
-            "Storage flag:",
-            "  -d, --dir <global|local>  Where to save traces (default: global)",
-            "",
-            "Scope resolution (enable):",
-            "  global > local > session  (largest scope wins)",
-            "  If global is ON, tracing is ON regardless of local/session.",
-            "  If global is OFF, check local; if local is OFF, check session.",
-            "",
-            "Storage resolution (save location):",
-            "  session > global  (smallest scope wins)",
-            "  If session has a storage preference, use it.",
-            "  Otherwise fall back to global preference (default: global).",
-            "",
-            "Examples:",
-            "  /trace on                     Enable globally (default)",
-            "  /trace on -l                  Enable locally",
-            "  /trace on -s                  Enable for this session",
-            "  /trace on -g -l               Enable global + local",
-            "  /trace on -d local            Enable globally, save locally",
-            "  /trace on -s -d local         Enable session, save locally",
-            "  /trace off                    Disable globally",
-            "  /trace off -l                 Disable locally",
-            "  /trace off -g -l -s           Disable all scopes",
-            "  /trace status                 Show status",
-          ].join("\n");
-        } else if (cmd === "on" || cmd === "enable") {
-          const targetDir = dir || "global";
-          const enabled: string[] = [];
-
-          if (hasGlobal || !anyScope) {
-            sm.setGlobalState("global_trace_enabled", "true");
-            sm.setGlobalState("storage_preference", targetDir);
-            enabled.push("global");
-          }
-          if (hasLocal) {
-            if (!localCm) {
-              result = "Local config not available";
-            } else {
-              localCm.setGlobalState("global_trace_enabled", "true");
-              enabled.push("local");
-            }
-          }
-          if (hasSession) {
-            sm.setSessionEnabled(input.sessionID, true);
-            if (dir) {
-              sm.setSessionStoragePreference(input.sessionID, targetDir as "global" | "local");
-            }
-            enabled.push("session");
-          }
-
-          if (!result) {
-            result = `Trace enabled (scope: ${enabled.join(", ")}${dir ? `, storage: ${targetDir}` : ""})`;
-          }
-        } else if (cmd === "off" || cmd === "disable") {
-          const disabled: string[] = [];
-
-          if (hasGlobal || !anyScope) {
-            sm.setGlobalState("global_trace_enabled", "false");
-            disabled.push("global");
-          }
-          if (hasLocal) {
-            if (!localCm) {
-              result = "Local config not available";
-            } else {
-              localCm.setGlobalState("global_trace_enabled", "false");
-              disabled.push("local");
-            }
-          }
-          if (hasSession) {
-            sm.setSessionEnabled(input.sessionID, null);
-            disabled.push("session");
-          }
-
-          if (!result) {
-            result = `Trace disabled (scope: ${disabled.join(", ")})`;
-          }
-        } else if (cmd === "status") {
-          result = formatStatus(instance, input.sessionID);
-        } else {
-          result = `Unknown command: ${cmd}. Use /trace on, /trace off, or /trace status.`;
-        }
-      } catch (err) {
-        result = `Error: ${err instanceof Error ? err.message : String(err)}`;
-      }
+      const result = runTraceCommand(instance, input.sessionID, input.arguments);
 
       try {
         await client.session.prompt({
@@ -329,7 +187,7 @@ const plugin: Plugin = async (input: PluginInput) => {
 
           const sm = instance.getStateManager()!;
           sm.setSessionEnabled(context.sessionID, true);
-          return `Trace enabled for session ${context.sessionID}`;
+          return `Trace enabled for session ${context.sessionID}\n${formatStatus(instance, context.sessionID)}`;
         },
       }),
 
@@ -344,7 +202,7 @@ const plugin: Plugin = async (input: PluginInput) => {
 
           const sm = instance.getStateManager()!;
           sm.setSessionEnabled(context.sessionID, false);
-          return `Trace disabled for session ${context.sessionID}`;
+          return `Trace disabled for session ${context.sessionID}\n${formatStatus(instance, context.sessionID)}`;
         },
       }),
 
@@ -366,7 +224,8 @@ const plugin: Plugin = async (input: PluginInput) => {
   return hooks;
 };
 
-const entrypoint: PluginModule = {
+const entrypoint: PluginModule & { setup: typeof setup } = {
+  setup,
   id: "ljw1004.opencode-trace",
   server: plugin,
 };

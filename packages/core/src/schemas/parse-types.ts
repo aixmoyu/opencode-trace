@@ -67,6 +67,7 @@ export const ConversationSchema = z.object({
   model: z.string().nullable(),
   sys: EntrySchema.optional(),
   tool: EntrySchema.optional(),
+  inputMessageCount: z.number().int().nonnegative().optional(),
   msgs: z.array(EntrySchema),
   usage: UsageSchema.nullable(),
   stream: z.boolean(),

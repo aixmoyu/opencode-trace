@@ -11,7 +11,7 @@ A tool suite for tracing OpenCode AI interactions, helping debug conversations, 
 
 ## About
 
-opencode-trace automatically records every interaction between OpenCode and AI Providers (OpenAI, Anthropic), including complete request/response, token usage, latency metrics, etc. Supports multiple usage modes:
+opencode-trace records model HTTP exchanges in OpenCode 1 and 2. Inspect the request, response, token usage and timing in the viewer or export traces for analysis.
 
 - **Plugin mode**: Automatic tracing, no manual operation required
 - **Web Viewer**: Visualize conversation history, token statistics, timeline
@@ -24,14 +24,18 @@ opencode-trace automatically records every interaction between OpenCode and AI P
 - Real-time Web Viewer for conversation history and statistics
 - Supports session parent-child relationships (Task tool creates sub-sessions)
 - Export/import ZIP format for easy migration and backup
-- SQLite + filesystem dual storage with graceful degradation
+- File-based storage with a rebuildable timeline and parsed cache
+- OpenTelemetry GenAI export in OTLP/HTTP JSON format
 
 ## Quick Start
 
 No installation required, use directly:
 
 ```bash
-# Install OpenCode plugin (automatic tracing)
+# OpenCode 2
+opencode plugin add @opencode-trace/plugin
+
+# OpenCode 1
 opencode plugin -g @opencode-trace/plugin
 
 # Start Web Viewer (automatically opens browser)
@@ -44,19 +48,16 @@ npx -y @opencode-trace/viewer@latest
 
 ### Plugin (Recommended)
 
-After installing the OpenCode plugin, all conversations are automatically traced to `~/.opencode-trace`:
+Use one configuration in `opencode.json` for your OpenCode version.
 
-```bash
-opencode plugin -g @opencode-trace/plugin
-```
+| Host | Configuration | Capture |
+| --- | --- | --- |
+| OpenCode 1 | `{"plugin":["@opencode-trace/plugin"]}` | V1 server hooks and fetch interception |
+| OpenCode 2 | `{"plugins":["@opencode-trace/plugin"]}` | V2 setup and native session HTTP hooks |
 
-Or add in OpenCode configuration file:
+To try this checkout before publication, run `npm ci` and `npm run build`. In OpenCode 2, replace the package name with the absolute path to the built `packages/plugin` directory. Use `npm run viewer -- --no-open` to start the local viewer.
 
-```json
-{
-  "plugin": ["@opencode-trace/plugin"]
-}
-```
+Both hosts support `/trace`, `trace_on`, `trace_off` and `trace_status`. V2 uses the session ID and request kind supplied by the host. It captures HTTP responses including SSE and HTTP errors. WebSocket frames and transport failures that never reach the response hook are outside this capture path. See the [OpenCode plugin migration guide](https://opencode.ai/docs/build/plugins/migrate-v1).
 
 ### CLI (Optional)
 
@@ -101,6 +102,8 @@ In OpenCode, use `/trace` commands to control recording. These are **user-facing
 /trace status                 # Show all scope statuses
 /trace help                   # Show help
 ```
+
+A session keeps its storage location after the first recording. Use `-d` with global or session scope before recording. The global default applies to new sessions. Start the Viewer or CLI from the project directory to include its local traces. If older records are split across both locations, back up both directories separately. See [plugin commands and storage](packages/plugin/README.md#commands-and-storage) for recovery. In OpenCode Mini, run `/trace mini` once per session to show command results.
 
 ### Trace Control (Agent Tools)
 
@@ -175,6 +178,7 @@ opencode-trace show <id> changes                     # Show all request changes
 opencode-trace show <id> changes -r 1:5              # Show changes for requests 1-5
 
 # Data export
+opencode-trace export <id> -t otlp -o ./session.otlp.json
 opencode-trace export <id> -t raw -o ./output        # Export ZIP
 opencode-trace export <id> -t conversation -o ./out  # Export conversation JSON
 opencode-trace export <id> -t changes -o ./out       # Export changes JSON
@@ -202,11 +206,28 @@ opencode-trace viewer
 
 Viewer features:
 - Session list (supports tree view)
-- Timeline view (changes between requests)
+- Turn groups, a clickable time overview, search and filters for thinking, tools, compaction, errors and removals
+- A side-by-side inspector for the current input, assistant output, tool arguments, matching results, context changes and raw HTTP
 - Token usage statistics (total tokens, input/output)
 - Latency metrics (TTFT, TPOT)
 - Export/import ZIP
 - Enable/disable tracing
+
+### Reading and exporting traces
+
+The overview has three lanes for input, model and tools. **Active** is the default. Model and tool bars are proportional to recorded duration, with idle gaps removed and concurrent requests kept in place. **Elapsed** includes the gaps. **Events** gives every recorded event equal width (E1, E2, …) and is the fallback when no measurable request durations are available. In timed views, overlapping model requests and tools use separate rows and share the same time axis. Active requires a positive duration. Elapsed remains available for point events at distinct times. A tool bar measures the interval between OpenCode execution hooks, which can include host overhead. Result markers show when the next HTTP input contained the result. Calls without a matching hook pair (including old HTTP-only recordings) remain point markers. The muted part of a model bar shows time to the first stream chunk when recorded in the index.
+
+**Wall Time** spans the earliest measured start through the last HTTP response or matched tool completion, including idle gaps. **Request Time** sums HTTP durations only.
+
+Click a mark to reveal the matching row, drag to filter to intersecting requests and right-drag to pan. Scroll through stacked rows or use Ctrl-scroll to zoom. An Active range within a single bar follows that bar when late tool timings shift its position. Right-click to clear the range or use **Fit** to reset. Use **Turns** and **Calls** to fold rows. Long lists open at the latest request. Scroll up to pause following and choose **Latest** to resume.
+
+Select an event or use the arrow keys in the list. Click the green and red change counts to inspect the added and removed blocks. **Summary** shows the latest input and generated output separately from replayed history. Tool results appear with their calls when a later request includes the matching call ID. **Changes** compares complete blocks with the previous exchange, including duplicate messages and replaced tool schemas. **Request** and **Response** expose the recorded HTTP payloads. **GenAI** shows the structured OpenTelemetry attributes.
+
+Use **OTLP JSON** or `opencode-trace export <id> -t otlp -o session.otlp.json` for a local [OTLP/HTTP JSON](https://opentelemetry.io/docs/specs/otlp/) trace. Each session has an internal parent span over the selected range and one client span per HTTP exchange. Matched tools add internal `execute_tool` spans. Code Mode subcalls link to their enclosing `execute` when exactly one wrapper is active for that message. The exporter uses [OpenTelemetry GenAI conventions](https://github.com/open-telemetry/semantic-conventions-genai) with JSON-encoded structured span attributes. These include system instructions, tool definitions, input and output messages, reasoning, calls and results. Only provider-returned reasoning is available. No tool duration is inferred from request gaps.
+
+The viewer and CLI derive these representations from existing files. No migration or background upload is required. OTLP excludes headers and URL queries. **Prompts, reasoning, tool data and outputs may contain secrets. Review files before sharing.** ZIP remains the lossless backup and import format.
+
+The reading experience draws on [DeepSeek Harness Trajectory](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/client/ui-trajectory). DSH persists its own [versioned session events](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/session/session-format) and has an [OpenTelemetry logs adapter](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/session/session-telemetry-otel). This project's OTLP traces are for trace consumers. They cannot be replayed as DSH session files.
 
 ### Data Storage
 

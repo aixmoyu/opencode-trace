@@ -11,6 +11,9 @@ const SENSITIVE_HEADERS = [
   "secret",
   "x-secret",
   "cookie",
+  "set-cookie",
+  "proxy-authorization",
+  "x-goog-api-key",
 ];
 
 function isSensitiveHeader(key: string): boolean {
