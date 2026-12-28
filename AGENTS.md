@@ -78,14 +78,16 @@ is auto-bumped in the `Version Packages` PR. No manual cross-package edits.
 If CI is unavailable, you can do the whole flow locally:
 
 ```bash
-npm run version      # bump versions + sync internal deps + generate CHANGELOG
-npm run release      # build + publish to npm (requires NPM_TOKEN env)
+npm run version      # bump versions, update the lockfile and generate CHANGELOG
+npm run release      # build and publish with an authenticated npm maintainer account
 ```
 
-### Required GitHub Secrets
+### Release authentication
 
-- `NPM_TOKEN` — npm automation token (publishing)
-- `GITHUB_TOKEN` — auto-provided, used for the `Version Packages` PR
+The Changesets workflow uses the built-in GitHub token to open version PRs and create releases.
+Keep the repository setting allowing Actions to create PRs enabled. A maintainer merges each version PR.
+For npm, configure each package to trust `aixmoyu/opencode-trace` and the workflow file `changesets.yml`.
+The workflow uses GitHub OIDC with `id-token: write`. See [.changeset/README.md](.changeset/README.md).
 
 ## Windows CI Compatibility (IMPORTANT)
 

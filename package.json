@@ -20,7 +20,7 @@
     "dev:serve": "nodemon --watch packages/viewer/dist --exec 'node packages/viewer/dist/cli.js --no-open'",
     "changeset": "changeset",
     "changeset:status": "changeset status",
-    "version": "changeset version",
+    "version": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
     "publish": "changeset publish",
     "release": "npm run build && npm run publish"
   },
