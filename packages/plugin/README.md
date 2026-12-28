@@ -6,23 +6,29 @@ OpenCode plugin for automatically tracing AI API interactions.
 
 ## Installation
 
-Install OpenCode plugin:
+Check `opencode --version`. On OpenCode 2, use the following commands if your CLI supports `plugin add`.
 
 ```bash
-# OpenCode 2
 opencode plugin add @opencode-trace/plugin
-
-# OpenCode 1
-opencode plugin -g @opencode-trace/plugin
+opencode plugin list
 ```
 
-In `opencode.json`, OpenCode 2 uses `{"plugins":["@opencode-trace/plugin"]}`. OpenCode 1 uses the following configuration.
+### Configure the npm package manually
 
-```json
-{
-  "plugin": ["@opencode-trace/plugin"]
-}
-```
+If `opencode plugin` prints general help or the command is missing, configure the npm package in `opencode.json`. OpenCode installs the package when it loads the configuration. You do not need a global npm install for the plugin.
+
+Use the project root's `opencode.json` for one project. For all projects, edit the user configuration at `~/.config/opencode/opencode.json` (in PowerShell, `$HOME\.config\opencode\opencode.json`). If you already use `opencode.jsonc`, edit that file. Keep your other settings and append the package to the existing array only once.
+
+| OpenCode version | Configuration for a new file |
+| --- | --- |
+| [OpenCode 2](https://opencode.ai/docs/plugins/) | `{"plugins":["@opencode-trace/plugin"]}` |
+| [OpenCode 1](https://opencode.ai/v1/docs/plugins/) with server plugin modules | `{"plugin":["@opencode-trace/plugin"]}` |
+
+**Older OpenCode 1 releases.** [1.1.48](https://github.com/anomalyco/opencode/blob/v1.1.48/packages/opencode/src/plugin/index.ts#L79-L88) expects each export to be a function. This package exports a module with a `server` hook. Upgrade to a release that supports that format, such as [1.18.11](https://github.com/anomalyco/opencode/blob/v1.18.11/packages/opencode/src/plugin/index.ts#L109-L121), or use OpenCode 2.
+
+After editing the file, restart OpenCode. If the OpenCode 2 background service still uses an old plugin, let active tasks finish and run `opencode service restart`.
+
+Open a new session and run `/trace status` in OpenCode. In Mini, run `/trace mini` first to display command results. Use a non-sensitive test prompt because fresh configurations record full requests and replies by default.
 
 ## Usage
 
