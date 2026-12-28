@@ -1,9 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { execSync } from "node:child_process";
-import { resolve } from "node:path";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 const CLI_PATH = resolve(__dirname, "..", "dist", "index.js");
 
@@ -12,12 +11,14 @@ function runCLI(
   cwd?: string,
 ): { stdout: string; stderr: string; exitCode: number } {
   try {
-    const stdout = execSync(`node ${CLI_PATH} ${args}`, {
+    const stdout = execFileSync(process.execPath, [CLI_PATH, ...args.split(" ")], {
       encoding: "utf-8",
       cwd: cwd ?? resolve(__dirname, ".."),
+      env: { ...process.env, OPENCODE_TRACE_DIR: join(testDir, "global") },
     });
     return { stdout, stderr: "", exitCode: 0 };
   } catch (error: any) {
+    if (!error.status) throw error;
     return {
       stdout: error.stdout ?? "",
       stderr: error.stderr ?? "",
@@ -85,6 +86,18 @@ describe("--local flag", () => {
     const result = runCLI(`enable`, testDir);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("global");
+    expect(existsSync(join(testDir, "global", "config.json"))).toBe(true);
+    expect(existsSync(join(testDir, ".opencode-trace", "config.json"))).toBe(false);
+  });
+
+  it("repairs a damaged global config and selects local storage in one command", () => {
+    mkdirSync(join(testDir, "global"));
+    const config = join(testDir, "global", "config.json");
+    writeFileSync(config, "{");
+    expect(runCLI("enable -g -d local", testDir).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(config, "utf8"))).toMatchObject({
+      global_trace_enabled: true, storage_preference: "local",
+    });
   });
 
   it("disable --local affects local directory", () => {

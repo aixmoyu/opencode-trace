@@ -1120,6 +1120,7 @@ describe("readTimelineIndex", () => {
       totalDurationMs: 100,
     };
     const entry2 = { ...entry1, seq: 2 };
+    for (const seq of [1, 2]) writeFileSync(join(sessionDir, seq + ".json"), "{}");
     writeFileSync(
       join(sessionDir, "timeline.ndjson"),
       JSON.stringify(entry1) + "\n" + JSON.stringify(entry2) + "\n",
@@ -1136,7 +1137,7 @@ describe("readTimelineIndex", () => {
     expect(result).toEqual([]);
   });
 
-  it("skips malformed lines in timeline.ndjson", () => {
+  it("rejects the whole index on a malformed line", () => {
     const sessionDir = join(testDir, "tl-bad");
     mkdirSync(sessionDir, { recursive: true });
     const entry = {
@@ -1158,9 +1159,9 @@ describe("readTimelineIndex", () => {
       JSON.stringify(entry) + "\n" + "broken line\n" + "\n",
     );
 
+    writeFileSync(join(sessionDir, "1.json"), "{}");
     const result = readTimelineIndex("tl-bad", { traceDir: testDir });
-    expect(result).toHaveLength(1);
-    expect(result[0].seq).toBe(1);
+    expect(result).toEqual([]);
   });
 });
 
@@ -1168,6 +1169,7 @@ describe("getCachedParsed", () => {
   it("returns parsed cache when version matches", () => {
     const sessionDir = join(testDir, "cache-1");
     mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "1.json"), "{}");
     const cacheContent = {
       _pcv: PARSED_CACHE_VERSION,
       entries: [{ type: "text", text: "hi" }],
@@ -1183,6 +1185,7 @@ describe("getCachedParsed", () => {
   it("returns null when cache version does not match", () => {
     const sessionDir = join(testDir, "cache-bad-ver");
     mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "1.json"), "{}");
     writeFileSync(
       join(sessionDir, "1.parsed"),
       JSON.stringify({ _pcv: "9999", entries: [] }),
@@ -1221,6 +1224,7 @@ describe("getCachedParsed", () => {
   it("returns null and logs error for malformed cache JSON", () => {
     const sessionDir = join(testDir, "cache-malformed");
     mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "1.json"), "{}");
     writeFileSync(join(sessionDir, "1.parsed"), "{ broken cache");
 
     const errorSpy = vi.spyOn(logger, "error");
@@ -1230,7 +1234,7 @@ describe("getCachedParsed", () => {
     errorSpy.mockRestore();
   });
 
-  it("returns cache when source json does not exist (cache-only fallback)", () => {
+  it("ignores orphaned caches", () => {
     const sessionDir = join(testDir, "cache-no-src");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
@@ -1239,8 +1243,7 @@ describe("getCachedParsed", () => {
     );
 
     const result = getCachedParsed("cache-no-src", 1, { traceDir: testDir });
-    expect(result).not.toBeNull();
-    expect((result as any).payload).toBe("ok");
+    expect(result).toBeNull();
   });
 });
 
@@ -1589,7 +1592,7 @@ describe("read cache integration", () => {
     writeFileSync(join(sessionDir, "1.json"), JSON.stringify(record));
     writeFileSync(
       join(sessionDir, "timeline.ndjson"),
-      JSON.stringify({ seq: 1, ...record }) + "\n",
+      JSON.stringify({ seq: 1, url: record.request.url, status: record.response.status, ...record }) + "\n",
     );
 
     getRecord("cache-sess", 1, { traceDir: testDir });

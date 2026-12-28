@@ -5,6 +5,7 @@ export const TraceRequestSchema = z.object({
   url: z.string(),
   headers: z.record(z.string(), z.string()),
   body: z.unknown(),
+  bodyWarning: z.string().optional(),
 });
 
 export const TraceResponseSchema = z.object({
@@ -27,6 +28,7 @@ export const TraceRecordSchema = z.object({
   request: TraceRequestSchema,
   response: TraceResponseSchema.nullable(),
   error: TraceErrorSchema.nullable(),
+  captureWarning: z.string().optional(),
   requestSentAt: z.number().optional(),
   firstTokenAt: z.number().optional(),
   lastTokenAt: z.number().optional(),

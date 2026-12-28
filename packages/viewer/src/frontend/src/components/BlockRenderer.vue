@@ -59,11 +59,11 @@ import {
   formatJsonLines,
   formatXmlLines,
   renderContent,
-} from "../utils/block-defs";
+} from "../utils/block-defs.ts";
 import { marked } from "marked";
 import { esc } from "../utils/format";
 import { useToast } from "../composables/useToast";
-import type { Block } from "../utils/block-defs";
+import type { Block } from "../utils/block-defs.ts";
 
 const props = defineProps<{
   block: Block;

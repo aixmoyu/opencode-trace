@@ -597,15 +597,15 @@ describe("anthropicParser", () => {
         },
       });
 
-      // inputMiss = 100 - 80 = 20
+      // input_tokens excludes tokens read from cache
       expect(result.usage).toEqual({
-        inputMissTokens: 20,
+        inputMissTokens: 100,
         inputHitTokens: 80,
         outputTokens: 50,
       });
     });
 
-    it("ignores cache_creation_input_tokens in usage (real API style)", () => {
+    it("includes cache_creation_input_tokens in usage (real API style)", () => {
       const result = anthropicParser.parseResponse({
         model: "claude-3-5-sonnet-20241022",
         content: [{ type: "text", text: "ok" }],
@@ -618,7 +618,8 @@ describe("anthropicParser", () => {
       });
 
       expect(result.usage).toEqual({
-        inputMissTokens: 70,
+        inputMissTokens: 100,
+        cacheWriteTokens: 10,
         inputHitTokens: 30,
         outputTokens: 50,
       });

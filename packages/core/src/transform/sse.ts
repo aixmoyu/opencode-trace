@@ -6,7 +6,7 @@ export interface SSEEvent {
 
 export function parseSSE(raw: string): SSEEvent[] {
   const events: SSEEvent[] = [];
-  const lines = raw.split("\n");
+  const lines = raw.split(/\r\n|\r|\n/);
   let current: Partial<SSEEvent> = {};
 
   for (const line of lines) {

@@ -1,3 +1,4 @@
+import { chatUsage } from "./usage.js";
 import type { Parser, Conversation, Entry, Block } from "./types.js";
 import {
   generateId,
@@ -148,27 +149,7 @@ function extractUsage(body: Record<string, unknown>): Conversation["usage"] {
   const usage = body.usage;
   if (!isRecord(usage)) return null;
 
-  const inputTokens =
-    typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : 0;
-  const outputTokens =
-    typeof usage.completion_tokens === "number" ? usage.completion_tokens : 0;
-
-  const promptDetails = isRecord(usage.prompt_tokens_details)
-    ? usage.prompt_tokens_details
-    : {};
-
-  const cachedTokens =
-    typeof promptDetails.cached_tokens === "number"
-      ? promptDetails.cached_tokens
-      : 0;
-
-  const inputMiss = inputTokens - cachedTokens;
-
-  return {
-    inputMissTokens: inputMiss > 0 ? inputMiss : null,
-    inputHitTokens: cachedTokens > 0 ? cachedTokens : null,
-    outputTokens: outputTokens > 0 ? outputTokens : null,
-  };
+  return chatUsage(usage);
 }
 
 export const openaiChatParser: Parser = {

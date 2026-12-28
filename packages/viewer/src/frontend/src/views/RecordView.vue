@@ -57,6 +57,9 @@
       </div>
 
       <div class="record-view-content">
+        <div v-if="parsed.inputWarning && viewMode !== 'request'" class="error-banner">
+          {{ parsed.inputWarning }}
+        </div>
         <template v-if="viewMode === 'changes'">
           <ChangesView :change-data="changeData" />
         </template>
@@ -66,7 +69,7 @@
         </template>
 
         <template v-else-if="viewMode === 'request'">
-          <RequestView :record="record" />
+          <RequestView :record="record" :input-warning="parsed.inputWarning" />
         </template>
 
         <template v-else-if="viewMode === 'response'">
@@ -78,7 +81,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { requestKind } from "../utils/trajectory";
+import { ref, computed, watch } from "vue";
 import { api } from "../composables/useApi";
 import { useSSE } from "../composables/useSSE";
 import {
@@ -101,6 +105,8 @@ const props = defineProps<{
 }>();
 
 interface RecordData {
+  purpose?: string;
+  error?: { message: string };
   id: number;
   requestAt?: string;
   responseAt?: string;
@@ -114,10 +120,13 @@ interface RecordData {
 
 interface ParsedData {
   provider?: string;
+  inputWarning?: string;
+  stream?: boolean;
   model?: string;
   usage?: {
     inputMissTokens?: number;
     inputHitTokens?: number;
+    cacheWriteTokens?: number;
     outputTokens?: number;
   };
   sys?: { blocks: Block[] };
@@ -170,7 +179,7 @@ const displaySubtitle = computed(() =>
 );
 
 const isStream = computed(
-  () => record.value.requestSentAt != null && record.value.firstTokenAt != null,
+  () => parsed.value.stream || (record.value.requestSentAt != null && record.value.firstTokenAt != null),
 );
 
 const isUserCall = computed(() => changeData.value?.isUserCall ?? false);
@@ -187,20 +196,20 @@ const execDuration = computed(() => {
   return formatDuration(diff);
 });
 
-const totalTokens = computed(() => {
+const inputTokens = computed(() => {
   const usage = parsed.value.usage;
   if (!usage) return 0;
   return (
     (usage.inputMissTokens || 0) +
     (usage.inputHitTokens || 0) +
-    (usage.outputTokens || 0)
+    (usage.cacheWriteTokens || 0)
   );
 });
 
 const hitRate = computed(() => {
   const usage = parsed.value.usage;
   if (!usage) return "0%";
-  const totalInput = (usage.inputMissTokens || 0) + (usage.inputHitTokens || 0);
+  const totalInput = inputTokens.value;
   if (totalInput === 0) return "0%";
   return `${(((usage.inputHitTokens || 0) / totalInput) * 100).toFixed(1)}%`;
 });
@@ -249,7 +258,7 @@ const metadataSections = computed(() => {
 
   requestItems.push({
     key: "Type",
-    value: isUserCall.value ? "USER" : "AGENT",
+    value: requestKind(record.value?.purpose, isUserCall.value),
   });
 
   sections.push({
@@ -271,13 +280,16 @@ const metadataSections = computed(() => {
           key: "Input (hit)",
           value: formatNumber(parsed.value.usage.inputHitTokens || 0),
         },
+        ...(parsed.value.usage.cacheWriteTokens
+          ? [{ key: "Cache write", value: formatNumber(parsed.value.usage.cacheWriteTokens) }]
+          : []),
         {
           key: "Output",
           value: formatNumber(parsed.value.usage.outputTokens || 0),
         },
         {
           key: "Total",
-          value: formatNumber(totalTokens.value),
+          value: formatNumber(inputTokens.value + (parsed.value.usage.outputTokens || 0)),
           modifier: "highlight",
         },
         { key: "Hit Rate", value: hitRate.value },
@@ -312,7 +324,9 @@ const metadataSections = computed(() => {
   return sections;
 });
 
+let generation = 0;
 async function loadRecord() {
+  const current = ++generation;
   loading.value = true;
   error.value = "";
   try {
@@ -331,6 +345,7 @@ async function loadRecord() {
       ),
     ]);
 
+    if (current !== generation) return;
     record.value = rec;
     parsed.value = prs;
     session.value = sess.session || {};
@@ -338,24 +353,31 @@ async function loadRecord() {
     const changes = tl.changes || [];
     changeData.value = changes.find((c) => c.requestId === rec.id) || null;
   } catch (e) {
+    if (current !== generation) return;
     error.value = `Failed to load record: ${esc((e as Error).message)}`;
   } finally {
-    loading.value = false;
+    if (current === generation) loading.value = false;
   }
 }
 
 
 const { refreshKey } = useSSE();
 
-watch(refreshKey, () => {
-  loadRecord();
+watch([() => props.sessionId, () => props.recordId, refreshKey], loadRecord, {
+  immediate: true,
 });
-onMounted(loadRecord);
 </script>
 
 <style scoped>
+.container {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .view-toggle {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   margin-top: 16px;
   margin-bottom: 16px;
   width: fit-content;
@@ -387,5 +409,16 @@ onMounted(loadRecord);
 
 .record-view-content {
   margin-top: 8px;
+}
+@media (max-width: 520px) {
+  .view-toggle {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .view-toggle button {
+    padding: 10px 4px;
+    font-size: 14px;
+  }
 }
 </style>

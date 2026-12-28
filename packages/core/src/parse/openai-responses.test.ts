@@ -228,7 +228,7 @@ describe("openaiResponsesParser.parseRequest", () => {
       expect(conv.msgs[0].blocks).toEqual([
         {
           type: "tc",
-          id: "fc_001",
+          id: "call_abc",
           name: "get_weather",
           arguments: '{"city":"SF"}',
         },
@@ -249,7 +249,7 @@ describe("openaiResponsesParser.parseRequest", () => {
       });
       expect(conv.msgs[0].blocks[0]).toMatchObject({
         type: "tc",
-        id: "fc_002",
+        id: "call_xyz",
         name: "search",
       });
       expect(
@@ -686,7 +686,7 @@ describe("openaiResponsesParser.parseRequest", () => {
       expect(conv.msgs[1].role).toBe("assistant");
       expect(conv.msgs[1].blocks[0]).toMatchObject({
         type: "tc",
-        id: "fc_1",
+        id: "call_1",
         name: "f",
         arguments: "{}",
       });
@@ -1087,7 +1087,7 @@ describe("openaiResponsesParser.parseResponse", () => {
       expect(result.msgs![0].blocks).toEqual([
         {
           type: "tc",
-          id: "fc_001",
+          id: "call_abc",
           name: "get_weather",
           arguments: '{"city":"SF"}',
         },

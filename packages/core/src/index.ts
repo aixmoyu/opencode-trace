@@ -9,7 +9,7 @@ export * as schemas from "./schemas/index.js";
 export * as cache from "./cache/index.js";
 export { logger } from "./logger.js";
 export { getTraceDir, sanitizePath } from "./paths.js";
-export { safeRenameSync, safeRename } from "./platform.js";
+export { safeRenameSync, safeRename, safeUnlink } from "./platform.js";
 export { PARSED_CACHE_VERSION } from "./parse/index.js";
 
 export type {

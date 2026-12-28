@@ -83,7 +83,7 @@ opencode-trace export <id> -t conversation --collapse-blocks text,thinking -o ./
 #### Start Viewer
 
 ```bash
-opencode-trace viewer              # Start Web Viewer (default port 3000)
+opencode-trace viewer              # Start the installed @opencode-trace/viewer (default port 3210)
 opencode-trace viewer --port 8080  # Specify port
 opencode-trace viewer --no-open    # Don't auto-open browser
 ```

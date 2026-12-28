@@ -29,6 +29,7 @@ export const SessionTimelineSchema = z.object({
 export const TokenUsageSchema = z.object({
   inputMissTokens: z.number(),
   inputHitTokens: z.number(),
+  cacheWriteTokens: z.number().optional(),
   outputTokens: z.number(),
   totalTokens: z.number(),
   cacheHitRate: z.number(),

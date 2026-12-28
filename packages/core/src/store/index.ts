@@ -36,6 +36,7 @@ export {
   initStore,
   writeSessionMetadata,
   writeParsedCache,
+  planSessionDeletion,
   deleteSession,
   deleteSessions,
 } from "./write.js";
@@ -50,3 +51,11 @@ export {
   exportSessionZip,
   importSessionZip,
 } from "./export.js";
+
+export { sessionStorage } from "./location.js";
+export { lockedSessionMembers, sessionMembers, type SessionMember, type TreeOptions } from "./members.js";
+export { buildTimelineEntry, timelineSource, sourcesMatch } from "./timeline.js";
+export { withStorageLocks, ownerExited } from "./lock.js";
+export { TOOL_SPANS_FILE, appendToolExecution, readToolExecutions } from "./tool-execution.js";
+export { quarantinePending, type RecoveryPlan } from "./recovery.js";
+export { sessionGeneration } from "./revision.js";

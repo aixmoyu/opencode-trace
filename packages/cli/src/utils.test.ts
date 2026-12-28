@@ -42,8 +42,8 @@ afterEach(() => {
 });
 
 describe("parseRange", () => {
-  it("parses single number to {start, end: lastReqId}", () => {
-    expect(parseRange("3", 10)).toEqual({ start: 3, end: 10 });
+  it("includes the final request for a single-number range", () => {
+    expect(parseRange("3", 10)).toEqual({ start: 3, end: 11 });
   });
 
   it("parses 'N:M' range with explicit end", () => {

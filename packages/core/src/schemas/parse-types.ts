@@ -59,6 +59,7 @@ export const EntrySchema = z.object({
 export const UsageSchema = z.object({
   inputMissTokens: z.number().nullable(),
   inputHitTokens: z.number().nullable(),
+  cacheWriteTokens: z.number().optional(),
   outputTokens: z.number().nullable(),
 });
 
@@ -67,6 +68,8 @@ export const ConversationSchema = z.object({
   model: z.string().nullable(),
   sys: EntrySchema.optional(),
   tool: EntrySchema.optional(),
+  inputMessageCount: z.number().int().nonnegative().optional(),
+  inputWarning: z.string().optional(),
   msgs: z.array(EntrySchema),
   usage: UsageSchema.nullable(),
   stream: z.boolean(),

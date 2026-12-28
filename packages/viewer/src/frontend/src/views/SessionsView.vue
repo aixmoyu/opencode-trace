@@ -278,6 +278,7 @@
                 <div
                   v-for="child in node.children"
                   :key="child.id"
+                  :style="{ marginInlineStart: Math.min(6, (child.depth ?? 1) - 1) * 14 + 'px' }"
                   class="session-card card card-interactive child-card"
                   tabindex="0"
                   role="button"
@@ -302,7 +303,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, inject, watch } from "vue";
 import { useRouter } from "vue-router";
-import { api, apiDelete, apiPost } from "../composables/useApi";
+import { api, apiPost } from "../composables/useApi";
 import { useSSE } from "../composables/useSSE";
 import { relativeTime, getProjectName, esc } from "../utils/format";
 
@@ -311,6 +312,7 @@ const showConfirm =
   inject<(title: string, message: string, onConfirm: () => void) => void>(
     "showConfirm",
   )!;
+const offerRecovery = inject<(error: unknown, retry: () => void) => boolean>("offerRecovery", () => false);
 const showToast = inject<(message: string, type: string) => void>("showToast")!;
 
 interface TreeNode {
@@ -321,6 +323,7 @@ interface TreeNode {
   createdAt?: string;
   updatedAt?: string;
   children?: TreeNode[];
+  depth?: number;
 }
 
 interface FolderGroup {
@@ -450,21 +453,53 @@ function toggleChildren(id: string) {
   expandedChildren.value = new Set(expandedChildren.value);
 }
 
-async function deleteSession(id: string) {
+async function confirmDeletion(ids: string[], batch: boolean) {
+  try {
+    const { plans } = await apiPost<{
+      plans: { id: string; ids: string[]; revisions: string[]; dirs?: string[]; backups?: string[]; traceDir: string }[];
+    }>("sessions/deletion-plan", { sessionIds: ids });
+    const backups = plans.flatMap(plan => plan.backups ?? []);
+    const warning = backups.length
+      ? "\n\nAlso permanently delete " + backups.length + " unrecovered fallback record(s)?\n" + backups.join("\n")
+      : "";
+    const mixed = plans.some(plan => plan.dirs?.some(dir => dir !== plan.traceDir));
+    const all = [...new Set(plans.flatMap(plan => plan.ids.map((id, i) =>
+      mixed ? id + "  (" + (plan.dirs?.[i] ?? plan.traceDir) + ")" : id)))];
+    showConfirm(
+      batch ? "Delete Sessions" : "Delete Session",
+      `Delete ${all.length} session(s), including any child sessions? This cannot be undone.\n\n${all.join("\n")}${warning}`,
+      async () => {
+        try {
+          if (batch) {
+            const res = await apiPost<{ deleted: string[]; errors: { error: string }[] }>(
+              "sessions/batch-delete", { sessionIds: ids, plans },
+            );
+            if (res.errors.length) {
+              showToast(`${res.deleted.length} deleted, ${res.errors.length} failed: ${res.errors[0].error}`, "error");
+            } else {
+              showToast(`${all.length} session(s) deleted`, "success");
+            }
+            batchMode.value = false;
+            selectedIds.value = new Set();
+          } else {
+            await apiPost(`sessions/${encodeURIComponent(ids[0])}/delete`, { plans });
+            showToast("Session deleted", "success");
+          }
+          await loadSessions();
+        } catch (e) {
+          showToast(`Delete failed: ${(e as Error).message}`, "error");
+        }
+      },
+    );
+  } catch (e) {
+    if (offerRecovery(e, () => confirmDeletion(ids, batch))) return;
+    showToast(`Cannot delete: ${(e as Error).message}`, "error");
+  }
+}
+
+function deleteSession(id: string) {
   openMenuId.value = null;
-  showConfirm(
-    "Delete Session",
-    `Are you sure you want to delete session "${id}"? This action cannot be undone.`,
-    async () => {
-      try {
-        await apiDelete(`sessions/${encodeURIComponent(id)}/delete`);
-        showToast("Session deleted", "success");
-        await loadSessions();
-      } catch (e) {
-        showToast(`Delete failed: ${(e as Error).message}`, "error");
-      }
-    },
-  );
+  return confirmDeletion([id], false);
 }
 
 function toggleBatchMode() {
@@ -510,35 +545,7 @@ function toggleFolderSelect(group: FolderGroup) {
 }
 
 function batchDelete() {
-  const ids = [...selectedIds.value];
-  showConfirm(
-    "Delete Sessions",
-    `Are you sure you want to delete ${ids.length} session${ids.length > 1 ? "s" : ""}? This action cannot be undone.`,
-    async () => {
-      try {
-        const res = await apiPost<{
-          deleted: string[];
-          errors: { sessionId: string; error: string }[];
-        }>("sessions/batch-delete", { sessionIds: ids });
-        if (res.errors && res.errors.length > 0) {
-          showToast(
-            `${res.deleted.length} deleted, ${res.errors.length} failed`,
-            "error",
-          );
-        } else {
-          showToast(
-            `${res.deleted.length} session${res.deleted.length > 1 ? "s" : ""} deleted`,
-            "success",
-          );
-        }
-        batchMode.value = false;
-        selectedIds.value = new Set();
-        await loadSessions();
-      } catch (e) {
-        showToast(`Batch delete failed: ${(e as Error).message}`, "error");
-      }
-    },
-  );
+  return confirmDeletion([...selectedIds.value], true);
 }
 
 function onSearch() {
@@ -554,11 +561,18 @@ function onSortChange() {
   // reactive
 }
 
+function descendants(nodes: TreeNode[] = [], depth = 1): TreeNode[] {
+  return nodes.flatMap(({ children, ...node }) => [
+    { ...node, depth }, ...descendants(children, depth + 1),
+  ]);
+}
+
 async function loadSessions() {
   loading.value = true;
   error.value = "";
   try {
-    tree.value = await api<TreeNode[]>("sessions/tree");
+    const roots = await api<TreeNode[]>("sessions/tree");
+    tree.value = roots.map(root => ({ ...root, children: descendants(root.children) }));
   } catch (e) {
     error.value = `Failed to load sessions: ${esc((e as Error).message)}`;
   } finally {

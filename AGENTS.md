@@ -228,10 +228,11 @@ Two storage locations:
 | `global` | `~/.opencode-trace/` | User home directory (default) |
 | `local` | `<project>/.opencode-trace/` | Project directory |
 
-### Storage Resolution (smallest scope wins)
+### Storage Resolution
 
 ```
-session has storage_preference  →  use session preference
+recorded session  →  keep its original directory, pause if split across both
+new session has storage_preference  →  use session preference
 session has no preference       →  use global config storage_preference (default: "global")
 ```
 

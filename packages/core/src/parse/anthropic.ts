@@ -1,3 +1,4 @@
+import { anthropicUsage } from "./usage.js";
 import type { Parser, Conversation, Entry, Block } from "./types.js";
 import {
   createSysEntry,
@@ -190,22 +191,7 @@ export const anthropicParser: Parser = {
     const usage = body.usage;
     let parsedUsage: Conversation["usage"] = null;
     if (isRecord(usage)) {
-      const inputTokens =
-        typeof usage.input_tokens === "number" ? usage.input_tokens : 0;
-      const outputTokens =
-        typeof usage.output_tokens === "number" ? usage.output_tokens : 0;
-      const cachedTokens =
-        typeof usage.cache_read_input_tokens === "number"
-          ? usage.cache_read_input_tokens
-          : 0;
-
-      const inputMiss = inputTokens - cachedTokens;
-
-      parsedUsage = {
-        inputMissTokens: inputMiss > 0 ? inputMiss : null,
-        inputHitTokens: cachedTokens > 0 ? cachedTokens : null,
-        outputTokens: outputTokens > 0 ? outputTokens : null,
-      };
+      parsedUsage = anthropicUsage(usage);
     }
 
     return {

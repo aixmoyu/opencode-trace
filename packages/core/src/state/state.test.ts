@@ -586,7 +586,7 @@ describe("ConfigManager - Storage Preference (instance methods)", () => {
 });
 
 describe("ConfigManager - readConfig 错误恢复", () => {
-  test("损坏 JSON 时返回默认值并记录 error", async () => {
+  test("损坏 JSON 且无有效配置时暂停并记录 error", async () => {
     writeFileSync(join(testDir, "config.json"), "{ this is not json");
     const errorSpy = vi.spyOn(logger, "error");
 
@@ -599,7 +599,7 @@ describe("ConfigManager - readConfig 错误恢复", () => {
     );
     expect(call).toBeDefined();
 
-    expect(manager.getGlobalState("global_trace_enabled")).toBe("true");
+    expect(manager.getGlobalState("global_trace_enabled")).toBe("false");
     expect(manager.getGlobalState("plugin_enabled")).toBe("true");
 
     errorSpy.mockRestore();
@@ -648,13 +648,14 @@ describe("ConfigManager - readConfig 错误恢复", () => {
     expect(manager.getGlobalState("plugin_enabled")).toBe("false");
   });
 
-  test("config.json 中缺失字段使用默认值", async () => {
+  test("已有 config.json 缺少录制开关时暂停该范围并报告错误", async () => {
     writeFileSync(join(testDir, "config.json"), JSON.stringify({}));
 
     const manager = new ConfigManager(testDir);
     await manager.init();
 
-    expect(manager.getGlobalState("global_trace_enabled")).toBe("true");
+    expect(manager.getGlobalState("global_trace_enabled")).toBe("false");
+    expect(manager.configError).toContain("global_trace_enabled");
     expect(manager.getStoragePreference()).toBe("global");
     expect(manager.getGlobalState("plugin_enabled")).toBe("true");
     expect(manager.getGlobalState("current_session")).toBeNull();
@@ -1049,8 +1050,8 @@ describe("ConfigManager - updateSessionMetadata 部分字段更新", () => {
   });
 });
 
-describe("ConfigManager - readNdjsonTiming 畸形行跳过", () => {
-  test("timeline.ndjson 含畸形行时跳过并统计有效行", async () => {
+describe("ConfigManager - readNdjsonTiming 索引回退", () => {
+  test("timeline.ndjson 含畸形行时按原始记录统计", async () => {
     const manager = new ConfigManager(testDir);
     await manager.init();
 
@@ -1073,11 +1074,14 @@ describe("ConfigManager - readNdjsonTiming 畸形行跳过", () => {
       `${goodLine1}\n${badLine}\n${goodLine2}\n`,
     );
 
+    writeFileSync(join(sessionDir, "1.json"), goodLine1);
+    writeFileSync(join(sessionDir, "2.json"), goodLine2);
+    writeFileSync(join(sessionDir, "3.json"), goodLine2);
     manager.setGlobalState("current_session", sessionId);
 
     const session = manager.getSession(sessionId);
     expect(session).not.toBeNull();
-    expect(session?.requestCount).toBe(2);
+    expect(session?.requestCount).toBe(3);
     expect(session?.startedAt).toBe("2026-01-01T00:00:00Z");
     expect(session?.endedAt).toBe("2026-01-01T00:02:00Z");
   });

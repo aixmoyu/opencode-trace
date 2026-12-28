@@ -6,6 +6,7 @@ import {
   formatNumber,
   formatLatency,
   formatDuration,
+  formatTick,
   getProjectName,
   truncate,
 } from "./format";
@@ -78,9 +79,7 @@ describe("format utils", () => {
     });
 
     it("returns days ago for over a day", () => {
-      const threeDaysAgo = new Date(
-        Date.now() - 3 * 86_400_000,
-      ).toISOString();
+      const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toISOString();
       expect(relativeTime(threeDaysAgo)).toBe("3d ago");
     });
   });
@@ -171,4 +170,16 @@ describe("format utils", () => {
       expect(truncate("abcdef", 3)).toBe("abc...");
     });
   });
+});
+
+it.each([
+  [3000, 2.5],
+  [3597000, 2.5],
+  [7200000, 5.5],
+  [0, 0.25],
+])("distinguishes adjacent ticks near %d ms", (origin, step) => {
+  const labels = Array.from({ length: 5 }, (_, i) =>
+    formatTick(origin + i * step, step),
+  );
+  expect(new Set(labels).size).toBe(5);
 });

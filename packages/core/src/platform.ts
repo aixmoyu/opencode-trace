@@ -1,7 +1,27 @@
 import { renameSync, promises as fs } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { logger } from "./logger.js";
 
 export { getTraceDir, sanitizePath } from "./paths.js";
+
+// Retry each cleanup step separately. An earlier step may already have
+// succeeded and must not be repeated against a new owner.
+export async function retryCleanup(remove: () => void | Promise<void>) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await remove();
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 3 || (code !== "EPERM" && code !== "EACCES")) throw error;
+      await delay(10 * 2 ** attempt);
+    }
+  }
+}
+
+export function safeUnlink(path: string) {
+  return retryCleanup(() => fs.unlink(path));
+}
 
 /**
  * Synchronous safe rename with retry for Windows transient errors (EACCES, EPERM).

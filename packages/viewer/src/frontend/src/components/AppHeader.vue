@@ -76,7 +76,7 @@
               <circle cx="12" cy="12" r="10" />
               <circle cx="12" cy="12" r="3" fill="currentColor" />
             </svg>
-            Trace {{ traceEnabled ? "ON" : "OFF" }}
+            Global Trace {{ traceEnabled ? "ON" : "OFF" }}
           </button>
           <div class="dropdown-divider"></div>
           <button

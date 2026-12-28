@@ -43,7 +43,8 @@
       REQUEST BODY
     </div>
     <div class="section-content expanded" v-show="expandedSections.body">
-      <div class="json-block">
+      <div v-if="inputWarning" class="error-banner">{{ inputWarning }}</div>
+      <div v-else class="json-block">
         <JsonViewer :data="record.request?.body || {}" />
       </div>
     </div>
@@ -55,6 +56,7 @@ import { reactive } from "vue";
 import JsonViewer from "./JsonViewer.vue";
 
 defineProps<{
+  inputWarning?: string;
   record: {
     request?: { headers?: unknown; body?: unknown };
   };

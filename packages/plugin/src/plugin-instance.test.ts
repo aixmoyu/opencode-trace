@@ -526,7 +526,7 @@ describe("TracePlugin - session metadata operations via ConfigManager", () => {
 });
 
 describe("TracePlugin - config corruption recovery", () => {
-  test("initStateManager falls back to defaults when config.json is invalid JSON", async () => {
+  test("initStateManager pauses unknown scopes when config.json is invalid JSON", async () => {
     const globalDir = mkdtempSync(join(tmpdir(), "plugin-corrupt-g-"));
     const localDir = mkdtempSync(join(tmpdir(), "plugin-corrupt-l-"));
     try {
@@ -549,7 +549,8 @@ describe("TracePlugin - config corruption recovery", () => {
       await p.initStateManager();
 
       const gcm = p.getGlobalConfigManager()!;
-      expect(gcm.getGlobalState("global_trace_enabled")).toBe("true");
+      expect(gcm.getGlobalState("global_trace_enabled")).toBe("false");
+      expect(p.shouldRecord("new-session")).toBe(false);
       expect(gcm.getGlobalState("plugin_enabled")).toBe("true");
       expect(gcm.getStoragePreference()).toBe("global");
       expect(errorSpy).toHaveBeenCalled();
@@ -1205,8 +1206,8 @@ describe("TracePlugin - coverage gap tests", () => {
     errorSpy.mockRestore();
   });
 
-  test("captureRequestMeta falls back to empty body when clone().text() rejects", async () => {
-    const textSpy = vi.spyOn(Request.prototype, "text").mockRejectedValue(
+  test("captureRequestMeta falls back to empty body when clone().arrayBuffer() rejects", async () => {
+    const bodySpy = vi.spyOn(Request.prototype, "arrayBuffer").mockRejectedValue(
       new Error("body stream locked"),
     );
     const errorSpy = vi.spyOn(logger, "error").mockImplementation(
@@ -1244,11 +1245,11 @@ describe("TracePlugin - coverage gap tests", () => {
 
     expect(
       errorSpy.mock.calls.some((c) =>
-        /Failed to clone request body/i.test(String(c[0])),
+        /Failed to read or decode request body/i.test(String(c[0])),
       ),
     ).toBe(true);
 
-    textSpy.mockRestore();
+    bodySpy.mockRestore();
     errorSpy.mockRestore();
   });
 });

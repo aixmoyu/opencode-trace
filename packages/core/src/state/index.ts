@@ -1,3 +1,5 @@
+import { isSessionId, readSessionMetadata } from "../store/location.js";
+import { parseTimelineIndex } from "../store/timeline.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -10,7 +12,7 @@ import {
 import { promises as fs } from "node:fs";
 import type { TraceRecord } from "../types.js";
 import { logger } from "../logger.js";
-import { safeRenameSync } from "../platform.js";
+import { safeRename, safeRenameSync } from "../platform.js";
 
 export interface SessionState {
   id: string;
@@ -65,6 +67,11 @@ export class ConfigManager {
   private traceDir: string;
   private configPath: string;
   private configCache: ConfigFile | null = null;
+  private configIssue?: string;
+
+  get configError(): string | undefined {
+    return this.configIssue;
+  }
 
   constructor(traceDir: string) {
     this.traceDir = traceDir;
@@ -87,12 +94,14 @@ export class ConfigManager {
 
   private readConfig(): ConfigFile {
     try {
-      if (!existsSync(this.configPath)) {
-        return { ...DEFAULT_CONFIG };
-      }
       const raw = readFileSync(this.configPath, "utf-8");
       const parsed = JSON.parse(raw) as Record<string, unknown>;
 
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+          ![true, false, "true", "false"].includes(parsed.global_trace_enabled as boolean | string)) {
+        throw new Error("Invalid trace configuration");
+      }
+      this.configIssue = undefined;
       return {
         global_trace_enabled: normalizeBoolean(
           parsed.global_trace_enabled,
@@ -113,11 +122,14 @@ export class ConfigManager {
             : CURRENT_SCHEMA_VERSION,
       };
     } catch (err) {
-      logger.error("Failed to read config.json, using defaults", {
-        configPath: this.configPath,
-        error: String(err),
-      });
-      return { ...DEFAULT_CONFIG };
+      if (!this.configIssue) {
+        logger.error("Failed to read config.json, pausing this scope", {
+          configPath: this.configPath,
+          error: String(err),
+        });
+      }
+      this.configIssue = "Invalid config.json or missing global_trace_enabled. This scope is paused.";
+      return { ...DEFAULT_CONFIG, global_trace_enabled: false };
     }
   }
 
@@ -126,12 +138,14 @@ export class ConfigManager {
       const tmpPath = this.configPath + ".tmp";
       writeFileSync(tmpPath, JSON.stringify(config, null, 2), "utf-8");
       safeRenameSync(tmpPath, this.configPath);
+      this.configIssue = undefined;
       this.configCache = config;
     } catch (err) {
       logger.error("Failed to write config.json", {
         configPath: this.configPath,
         error: String(err),
       });
+      throw err;
     }
   }
 
@@ -150,10 +164,15 @@ export class ConfigManager {
   }
 
   setGlobalState(key: string, value: string | null): void {
-    const config = this.readConfig();
     if (key === "global_trace_enabled") {
-      config.global_trace_enabled = value === "true";
-    } else if (key === "storage_preference") {
+      this.setTraceEnabled(value === "true");
+      return;
+    }
+    const config = this.readConfig();
+    if (this.configIssue) {
+      throw new Error(this.configIssue);
+    }
+    if (key === "storage_preference") {
       config.storage_preference = normalizeStoragePreference(value);
     } else if (key === "plugin_enabled") {
       config.plugin_enabled = value !== "false";
@@ -162,6 +181,15 @@ export class ConfigManager {
     } else {
       (config as unknown as Record<string, unknown>)[key] = value;
     }
+    this.writeConfig(config);
+  }
+
+  // An explicit on/off command may repair a paused scope. Apply its storage
+  // preference in the same write so the recorder never sees the wrong root.
+  setTraceEnabled(enabled: boolean, storage?: "global" | "local"): void {
+    const config = this.readConfig();
+    config.global_trace_enabled = enabled;
+    if (storage) config.storage_preference = storage;
     this.writeConfig(config);
   }
 
@@ -208,7 +236,7 @@ export class ConfigManager {
     const filePath = join(sessionDir, `${seq}.json`);
     const tmpPath = filePath + ".tmp";
     await fs.writeFile(tmpPath, JSON.stringify(record, null, 2));
-    await fs.rename(tmpPath, filePath);
+    await safeRename(tmpPath, filePath);
   }
 
   listSessions(): SessionState[] {
@@ -223,7 +251,7 @@ export class ConfigManager {
     try {
       const entries = readdirSync(this.traceDir, { withFileTypes: true });
       return entries
-        .filter((e) => e.isDirectory())
+        .filter((e) => e.isDirectory() && isSessionId(e.name))
         .map((e) => e.name);
     } catch (err) {
       logger.error("Failed to scan filesystem sessions", {
@@ -308,7 +336,7 @@ export class ConfigManager {
 
     for (const id of ids) {
       const session = this.getSessionFromFs(id);
-      if (session) sessions.push(session);
+      if (session && (session.requestCount || readSessionMetadata(id, this.traceDir))) sessions.push(session);
     }
 
     return sessions.sort((a, b) =>
@@ -316,35 +344,21 @@ export class ConfigManager {
     );
   }
 
-  /** Try to read timing data from timeline.ndjson for O(S+logR) session listing. */
+  /** Use the index only when it covers all source records. */
   private readNdjsonTiming(sessionDir: string): { startedAt: string | null; endedAt: string | null; count: number } | null {
     const indexPath = join(sessionDir, "timeline.ndjson");
     if (!existsSync(indexPath)) return null;
     try {
       const raw = readFileSync(indexPath, "utf-8");
-      const lines = raw.split("\n").filter((l) => l.trim());
-      if (lines.length === 0) return { startedAt: null, endedAt: null, count: 0 };
-
+      const entries = parseTimelineIndex(raw, readdirSync(sessionDir), sessionDir);
+      if (!entries.length) return null;
       let startedAt: string | null = null;
       let endedAt: string | null = null;
-      let count = 0;
-
-      for (const line of lines) {
-        try {
-          const entry = JSON.parse(line) as { requestAt?: string; responseAt?: string | null };
-          count++;
-          if (entry.requestAt && (!startedAt || entry.requestAt < startedAt)) {
-            startedAt = entry.requestAt;
-          }
-          if (entry.responseAt && (!endedAt || entry.responseAt > endedAt)) {
-            endedAt = entry.responseAt;
-          }
-        } catch {
-          // skip malformed line
-        }
+      for (const entry of entries) {
+        if (!startedAt || entry.requestAt < startedAt) startedAt = entry.requestAt;
+        if (entry.responseAt && (!endedAt || entry.responseAt > endedAt)) endedAt = entry.responseAt;
       }
-
-      return { startedAt, endedAt, count };
+      return { startedAt, endedAt, count: entries.length };
     } catch {
       return null;
     }
@@ -384,7 +398,10 @@ export class ConfigManager {
     }
 
     const metaPath = this.getMetadataPath(sessionId);
-    const tmpPath = metaPath + ".tmp";
+    if (metadata.storage_preference !== "global" && metadata.storage_preference !== "local") {
+      delete metadata.storage_preference;
+    }
+    const tmpPath = metaPath + "." + randomUUID() + ".tmp";
     writeFileSync(tmpPath, JSON.stringify(metadata, null, 2), "utf-8");
     safeRenameSync(tmpPath, metaPath);
   }
@@ -431,7 +448,7 @@ export class ConfigManager {
 
   getSessionEnabled(sessionId: string): boolean | null {
     const metadata = this.readMetadataFile(sessionId);
-    return metadata.trace_enabled ?? null;
+    return typeof metadata.trace_enabled === "boolean" ? metadata.trace_enabled : null;
   }
 
   setSessionStoragePreference(sessionId: string, preference: "global" | "local"): void {
@@ -441,7 +458,8 @@ export class ConfigManager {
 
   getSessionStoragePreference(sessionId: string): "global" | "local" | null {
     const metadata = this.readMetadataFile(sessionId);
-    return metadata.storage_preference ?? null;
+    const pref = metadata.storage_preference;
+    return pref === "local" || pref === "global" ? pref : null;
   }
 
   getStoragePreference(): "global" | "local" {

@@ -67,10 +67,15 @@ export interface Conversation {
   model: string | null;
   sys?: Entry;
   tool?: Entry;
+  /** Boundary between replayed context and this exchange's generated messages. */
+  inputMessageCount?: number;
+  /** The captured request body was unavailable. Response data is independent. */
+  inputWarning?: string;
   msgs: Entry[];
   usage: {
     inputMissTokens: number | null;
     inputHitTokens: number | null;
+    cacheWriteTokens?: number;
     outputTokens: number | null;
   } | null;
   stream: boolean;

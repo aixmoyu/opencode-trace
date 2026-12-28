@@ -7,6 +7,7 @@ export interface Block {
   name?: string;
   description?: string;
   parameters?: unknown;
+  inputSchema?: unknown;
   arguments?: string;
   toolCallId?: string;
   content?: string;
@@ -49,10 +50,10 @@ export const BLOCK_DEFS: Record<string, BlockDef> = {
         name: b.name,
         description: b.description,
       };
-      if (b.parameters) obj.parameters = b.parameters;
+      if (b.inputSchema ?? b.parameters) obj.parameters = b.inputSchema ?? b.parameters;
       return JSON.stringify(obj, null, 2);
     },
-    renderRaw: (b) => esc(b.description || ""),
+    renderRaw: (b) => b.inputSchema ? formatJsonLines({ description: b.description, parameters: b.inputSchema }) : esc(b.description || ""),
     renderRendered: null,
   },
   tc: {

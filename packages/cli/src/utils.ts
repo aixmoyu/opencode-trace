@@ -43,7 +43,8 @@ export function parseRange(rangeStr: string, lastReqId: number): RequestRange {
     console.error(`Error: Request ID must be >= 1, got: ${start}`);
     process.exit(1);
   }
-  return { start, end: lastReqId };
+  // A bare N includes the last request. Explicit N:M remains half-open.
+  return { start, end: lastReqId + 1 };
 }
 
 export function inRange(reqId: number, range: RequestRange | null): boolean {
@@ -74,6 +75,9 @@ export function parseFlags(argv: string[]): ParsedFlags {
           process.exit(1);
         }
         flags.dir = val;
+      } else {
+        console.error("Error: Missing dir value. Valid: global, local");
+        process.exit(1);
       }
     } else if (arg === "-r" && i + 1 < argv.length) {
       flags.req = argv[++i];
@@ -81,9 +85,9 @@ export function parseFlags(argv: string[]): ParsedFlags {
       flags.output = argv[++i];
     } else if (arg === "-t" && i + 1 < argv.length) {
       const t = argv[++i];
-      if (!["metadata", "conversation", "changes", "raw"].includes(t)) {
+      if (!["metadata", "conversation", "changes", "raw", "otlp"].includes(t)) {
         console.error(
-          `Error: Invalid export type: ${t}. Valid: metadata, conversation, changes, raw`,
+          `Error: Invalid export type: ${t}. Valid: metadata, conversation, changes, raw, otlp`,
         );
         process.exit(1);
       }
@@ -113,6 +117,11 @@ export function parseFlags(argv: string[]): ParsedFlags {
 }
 
 export function findSessionTraceDir(sessionId: string): string | null {
+  const location = store.sessionStorage(sessionId, GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR);
+  if (location === "split") {
+    throw new Error("Session has records in both global and project storage. Back up both directories before exporting.");
+  }
+  if (location) return location === "local" ? LOCAL_TRACE_DIR : GLOBAL_TRACE_DIR;
   const localMeta = store.readSessionMetadata(sessionId, LOCAL_TRACE_DIR);
   if (localMeta) return LOCAL_TRACE_DIR;
 

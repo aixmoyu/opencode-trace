@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { defineComponent, h, type Ref } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
-import { useSSE } from "./useSSE";
+import { traceRevision, useSSE } from "./useSSE";
 
 interface FakeEventSource {
   url: string;
@@ -81,6 +81,15 @@ describe("useSSE", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("refreshes configuration separately from recorded requests", () => {
+    const { harness, wrapper } = captureHarness();
+    const before = traceRevision.value;
+    fire(instances[0], "trace:changed", "{}");
+    expect(traceRevision.value).toBe(before + 1);
+    expect(harness.refreshKey.value).toBe(0);
+    wrapper.unmount();
   });
 
   it("opens an EventSource on mount to /api/events", () => {

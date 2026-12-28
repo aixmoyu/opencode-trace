@@ -28,3 +28,6 @@ export type {
   XMLRef,
   CollapsedEntry,
 } from "./collapse.js";
+
+export { genAiAttributes, exportOtlp } from "./genai.js";
+export { matchToolExecutions, toolSpanId, type ToolExecution } from "./tool-execution.js";

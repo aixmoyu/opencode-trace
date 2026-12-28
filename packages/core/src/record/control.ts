@@ -69,11 +69,12 @@ export function stopRecording(sessionId: string, traceDir?: string): boolean {
 export function setGlobalTraceEnabled(
   enabled: boolean,
   traceDir?: string,
+  storage?: "global" | "local",
 ): void {
   const dir = resolveDir(traceDir);
   const manager = getManagerSync(dir);
   if (manager) {
-    manager.setGlobalState("global_trace_enabled", enabled ? "true" : "false");
+    manager.setTraceEnabled(enabled, storage);
   }
 }
 

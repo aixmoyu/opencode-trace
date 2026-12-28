@@ -309,8 +309,7 @@ describe("tracedFetch stream integration", () => {
 
     expect((response as any).__latencyMeta).toBeDefined();
     expect((response as any).__latencyMeta.requestSentAt).toBeDefined();
-    expect((response as any).__latencyMeta.firstTokenAt).toBeNull();
-    expect((response as any).__latencyMeta.lastTokenAt).toBeNull();
+    // The recording branch can read the first chunk before the caller does.
 
     const reader = response.body!.getReader();
     const receivedChunks: Uint8Array[] = [];
@@ -323,6 +322,10 @@ describe("tracedFetch stream integration", () => {
     expect(receivedChunks.length).toBe(3);
     expect((response as any).__latencyMeta.firstTokenAt).not.toBeNull();
     expect((response as any).__latencyMeta.lastTokenAt).not.toBeNull();
+    const { requestSentAt, firstTokenAt, lastTokenAt } = (response as any).__latencyMeta;
+    expect(firstTokenAt).toBeGreaterThanOrEqual(requestSentAt);
+    expect(lastTokenAt).toBeGreaterThanOrEqual(firstTokenAt);
+    await _getTestPlugin()!.flush();
 
     const traceDir = join(testDir, ".opencode-trace");
     const sessionDir = join(traceDir, sessionId);
@@ -1510,4 +1513,91 @@ describe("Plugin - command.execute.before prompt error handling", () => {
       errorSpy.mockRestore();
     }
   });
+});
+
+test("V2 captures concurrent HTTP exchanges by request identity and leaves host fetch untouched", async () => {
+  const original = globalThis.fetch;
+  const hooks: Record<string, (event: any) => Promise<void>> = {};
+  const tools: Record<string, { execute: (args: {}, ctx: { sessionID: string }) => Promise<{ content: string }> }> = {};
+  let command!: { execute: (input: { sessionID: string; prompt: { text: string } }) => Promise<void> };
+  const synthetic = vi.fn();
+  const showForm = vi.fn();
+  const ctx = {
+    location: { directory: testDir },
+    session: {
+      hook: (key: string, handler: typeof hooks[string]) => { hooks[key] = handler; },
+      synthetic,
+      form: { create: showForm },
+      get: async () => ({ title: "My session", location: { directory: testDir }, time: { created: 1 } }),
+    },
+    command: { transform: (fn: Function) => fn({ add: (value: typeof command) => { command = value; } }) },
+    tool: { transform: (fn: Function) => fn({ add: (tool: any) => { tools[tool.name] = tool; } }) },
+  };
+  const setup = () => entrypoint.setup(ctx as unknown as Parameters<typeof entrypoint.setup>[0]);
+  const stop = await setup();
+  const sessionID = "ses_v2";
+  await command.execute({ sessionID, prompt: { text: "off -g -l" } });
+  expect(globalThis.fetch).toBe(original);
+  await command.execute({ sessionID, prompt: { text: "on -s" } });
+  expect(synthetic).toHaveBeenCalledWith(expect.objectContaining({
+    sessionID, text: "", description: expect.stringContaining("PAUSED"), resume: false,
+  }));
+  for (const hook of ["context", "title", "compaction", "generate"]) {
+    const ordinary = { role: "user", content: "Trace Status" };
+    const event = { messages: [{ metadata: synthetic.mock.calls[0][0].metadata }, ordinary] };
+    await hooks[hook](event);
+    expect(event.messages).toEqual([ordinary]);
+  }
+  expect((await tools.trace_status.execute({}, { sessionID })).content).toContain("RECORDING");
+  const cmd = (text: string, id = sessionID) => command.execute({sessionID:id, prompt:{text}});
+  await cmd("mini");
+  await cmd("status");
+  await cmd("help");
+  expect(showForm.mock.calls.map(([form]) => form.fields[0].description)).toEqual([
+    expect.stringContaining("Mini feedback enabled"),
+    expect.stringContaining("RECORDING"),
+    expect.stringContaining("Usage: /trace"),
+  ]);
+  expect(synthetic).toHaveBeenCalledTimes(2);
+  await cmd("status","other");
+  await cmd("mini off");
+  await cmd("status");
+  expect(synthetic).toHaveBeenCalledTimes(4);
+  expect(showForm).toHaveBeenCalledTimes(4);
+  const send = async (text: string) => {
+    const request = new Request("https://api.deepseek.com/chat/completions", {
+      method: "POST", headers: { Authorization: "Bearer secret" },
+      body: JSON.stringify({ model: text, messages: [], stream: true }),
+    });
+    const event = { sessionID, request, kind: "primary" };
+    await hooks["http.request"](event);
+    expect(request.bodyUsed).toBe(false);
+    return event;
+  };
+  const respond = async (event: Awaited<ReturnType<typeof send>>, text: string) => {
+    const data = "data: " + JSON.stringify({choices:[{delta:{content:text}}]}) + "\n\n";
+    const reply = { ...event, response: new Response(data, { headers: { "content-type": "text/event-stream" } }) };
+    await hooks["http.response"](reply);
+    expect(await reply.response.text()).toBe(data);
+  };
+  const [one, two] = await Promise.all([send("one"), send("two")]);
+  await Promise.all([respond(two, "second"), respond(one, "first")]);
+  await stop();
+  const dir = join(testDir, ".opencode-trace", sessionID);
+  const read = async (id: number) => {
+    const path = join(dir, id + ".json");
+    await waitForFile(path);
+    return JSON.parse(readFileSync(path, "utf-8"));
+  };
+  expect((await read(1)).response.body).toContain("first");
+  expect((await read(2)).request.headers.authorization).toBe("Bearer [REDACTED]");
+  expect(readFileSync(join(dir, "2.sse"), "utf-8")).toContain("second");
+  const cleanup = await setup();
+  await tools.trace_off.execute({}, { sessionID });
+  await respond(await send("disabled"), "not saved");
+  await tools.trace_on.execute({}, { sessionID });
+  await respond(await send("three"), "third");
+  await cleanup();
+  expect((await read(3)).request.body.model).toBe("three");
+  expect((await read(1)).request.body.model).toBe("one");
 });

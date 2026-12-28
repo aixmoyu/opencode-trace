@@ -21,11 +21,12 @@
         </div>
         <div class="modal-body">
           <label class="file-label">
-            <span class="file-label-text">Select ZIP file:</span>
+            <span class="file-label-text">Select ZIP file (up to 64 MiB)</span>
             <div class="file-input-wrapper">
               <input
                 type="file"
                 accept=".zip"
+                :disabled="uploading"
                 aria-label="Select ZIP file to import"
                 @change="handleFile"
                 class="file-input-native"
@@ -42,19 +43,26 @@
               {{ statusMessage }}
             </div>
           </div>
-          <div v-if="conflicts.length > 0" class="conflict-panel">
+          <div v-if="conflicts.length > 0 && !uploading" class="conflict-panel">
             <h4>Session Conflicts Detected</h4>
             <div class="conflict-list">
-              <div v-for="c in conflicts" :key="c.id" class="conflict-item">
-                <span class="conflict-id">{{ c.id }}</span>
-                <span class="conflict-title">{{ c.title || "" }}</span>
+              <div
+                v-for="c in conflicts"
+                :key="c.sessionId"
+                class="conflict-item"
+              >
+                <span class="conflict-id">{{ c.sessionId }}</span>
+                <span class="conflict-title"
+                  >{{ c.existing.requestCount }} existing ·
+                  {{ c.importing.requestCount }} incoming</span
+                >
               </div>
             </div>
             <div class="conflict-actions">
-              <button class="action-rename" @click="resolveConflicts('rename')">
+              <button class="action-rename" @click="submit('rename')">
                 Rename All
               </button>
-              <button class="action-skip" @click="resolveConflicts('skip')">
+              <button class="action-skip" @click="submit('skip')">
                 Skip All
               </button>
               <button class="action-cancel" @click="$emit('close')">
@@ -70,102 +78,57 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { esc } from "../utils/format";
+import type { store } from "@opencode-trace/core";
+import { apiPost } from "../composables/useApi";
 
 const emit = defineEmits<{
   close: [];
-  imported: [];
+  imported: [count: number];
 }>();
-
-interface Conflict {
-  id: string;
-  title?: string;
-}
 
 const uploading = ref(false);
 const statusMessage = ref("");
 const statusType = ref<"success" | "error" | "warning">("success");
-const conflicts = ref<Conflict[]>([]);
-let pendingFile: File | null = null;
+const conflicts = ref<store.ConflictInfo[]>([]);
+let pendingFile: File | undefined;
 
-async function handleFile(e: Event) {
+function handleFile(e: Event) {
   const input = e.target as HTMLInputElement;
-  if (!input.files || input.files.length === 0) return;
-
-  const file = input.files[0];
-  pendingFile = file;
-  uploading.value = true;
-  statusMessage.value = "";
+  if (uploading.value || !input.files?.length) return;
+  pendingFile = input.files[0];
+  input.value = "";
   conflicts.value = [];
-
-  try {
-    const formData = new FormData();
-    formData.append("file", file);
-
-    const headers: Record<string, string> = {};
-    if (window.__TRACE_API_KEY__) {
-      headers["X-API-Key"] = window.__TRACE_API_KEY__;
-    }
-    const res = await fetch("/api/sessions/import", {
-      method: "POST",
-      headers,
-      body: formData,
-    });
-    const result = await res.json();
-
-    if (result.conflicts && result.conflicts.length > 0) {
-      conflicts.value = result.conflicts;
-      statusMessage.value = `${result.conflicts.length} session(s) already exist.`;
-      statusType.value = "warning";
-    } else if (result.imported) {
-      statusMessage.value = `Imported ${result.imported} session(s)!`;
-      statusType.value = "success";
-      setTimeout(() => emit("imported"), 1500);
-    } else {
-      statusMessage.value = `Import failed: ${esc(result.error || "Unknown error")}`;
-      statusType.value = "error";
-    }
-  } catch (e) {
-    statusMessage.value = `Import failed: ${esc((e as Error).message)}`;
-    statusType.value = "error";
-  } finally {
-    uploading.value = false;
-  }
+  submit();
 }
 
-async function resolveConflicts(action: string) {
-  if (!pendingFile) return;
-
+async function submit(strategy?: "rename" | "skip") {
+  if (!pendingFile || uploading.value) return;
   uploading.value = true;
   statusMessage.value = "";
-
   try {
-    const formData = new FormData();
-    formData.append("file", pendingFile);
-    formData.append("conflictStrategy", action);
-
-    const headers: Record<string, string> = {};
-    if (window.__TRACE_API_KEY__) {
-      headers["X-API-Key"] = window.__TRACE_API_KEY__;
+    const form = new FormData();
+    if (strategy) form.append("conflictStrategy", strategy);
+    form.append("file", pendingFile);
+    const result = await apiPost<store.ImportResult>("sessions/import", form);
+    if (result.status === "conflict") {
+      conflicts.value = result.conflicts ?? [];
+      statusMessage.value = `${conflicts.value.length} session(s) already exist.`;
+      statusType.value = "warning";
+      return;
     }
-    const res = await fetch("/api/sessions/import", {
-      method: "POST",
-      headers,
-      body: formData,
-    });
-    const result = await res.json();
-
-    if (result.imported) {
-      conflicts.value = [];
-      statusMessage.value = `Imported ${result.imported} session(s)!`;
-      statusType.value = "success";
-      setTimeout(() => emit("imported"), 1500);
-    } else {
-      statusMessage.value = `Import failed: ${esc(result.error || "Unknown error")}`;
-      statusType.value = "error";
+    if (result.status !== "success" || !result.importedSessions) {
+      throw new Error("Invalid import response");
     }
+    const count = result.importedSessions.length;
+    conflicts.value = [];
+    pendingFile = undefined;
+    statusMessage.value = count
+      ? `Imported ${count} session(s)!`
+      : "All sessions skipped";
+    statusType.value = "success";
+    emit("imported", count);
   } catch (e) {
-    statusMessage.value = `Import failed: ${esc((e as Error).message)}`;
+    statusMessage.value = `Import failed: ${(e as Error).message}`;
     statusType.value = "error";
   } finally {
     uploading.value = false;
@@ -322,6 +285,8 @@ async function resolveConflicts(action: string) {
 }
 
 .conflict-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 500;
   color: var(--text-primary);
 }
@@ -331,6 +296,7 @@ async function resolveConflicts(action: string) {
 }
 
 .conflict-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 8px;
 }

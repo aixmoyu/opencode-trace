@@ -130,6 +130,7 @@ describe("cmdStatus", () => {
     expect(status).toHaveProperty("global");
     expect(status).toHaveProperty("local");
     expect(status).toHaveProperty("session");
+    expect(status.effective).toEqual({ state: "PAUSED", storage: "global" });
     expect((status.global as Record<string, unknown>).enabled).toBe(false);
     expect((status.local as Record<string, unknown>).enabled).toBe(false);
     expect((status.session as Record<string, unknown>).id).toBe("my-session");
@@ -144,6 +145,7 @@ describe("cmdStatus", () => {
 
     await cmdStatus(["-g", "-l", "-s", "my-session"]);
     const status = getStatusOutput();
+    expect(status.effective).toEqual({ state: "RECORDING", storage: "local" });
     expect(status.global).toEqual({ enabled: true, storage: "local" });
     expect(status.local).toEqual({ enabled: true });
     expect(status.session).toEqual({

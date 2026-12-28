@@ -1,22 +1,9 @@
+import type { store } from "@opencode-trace/core";
 const API_BASE = "/api";
 
-declare global {
-  interface Window {
-    __TRACE_API_KEY__?: string;
-  }
-}
-
-function apiHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (window.__TRACE_API_KEY__) {
-    headers["X-API-Key"] = window.__TRACE_API_KEY__;
-  }
-  return headers;
-}
-
 export async function api<T = any>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}/${path}`, { headers: apiHeaders() });
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
+  const res = await fetch(`${API_BASE}/${path}`, { headers: {} });
+  if (!res.ok) await throwApiError(res);
   return res.json();
 }
 
@@ -24,7 +11,7 @@ export async function apiPost<T = any>(
   path: string,
   body?: BodyInit | Record<string, unknown>,
 ): Promise<T> {
-  const headers = apiHeaders();
+  const headers: Record<string, string> = {};
   let bodyInit: BodyInit | undefined;
 
   if (body !== undefined) {
@@ -45,15 +32,28 @@ export async function apiPost<T = any>(
     headers,
     body: bodyInit,
   });
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
+  if (!res.ok) await throwApiError(res);
   return res.json();
 }
 
 export async function apiDelete<T = any>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}/${path}`, {
     method: "POST",
-    headers: apiHeaders(),
+    headers: {},
   });
-  if (!res.ok) throw new Error(`API error: ${res.status}`);
+  if (!res.ok) await throwApiError(res);
   return res.json();
+}
+
+export async function throwApiError(res: Response): Promise<never> {
+  let message: string | undefined;
+  let recovery: store.RecoveryPlan | undefined;
+  try {
+    const body = await res.json();
+    message = body.message || body.error;
+    if (res.status === 409) recovery = body.recovery;
+  } catch {
+    /* Non-JSON error response */
+  }
+  throw Object.assign(new Error(`API error: ${res.status}${message ? " — " + message : ""}`), { recovery });
 }

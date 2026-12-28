@@ -1,4 +1,4 @@
-import { record } from "@opencode-trace/core";
+import { record, store } from "@opencode-trace/core";
 import { parseFlags, GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR } from "../utils.js";
 
 export async function cmdEnable(args: string[]): Promise<void> {
@@ -15,14 +15,61 @@ export async function cmdSetEnabled(
   const hasLocal = flags.local === true;
   const hasSession = flags.session === true;
   const anyScope = hasGlobal || hasLocal || hasSession;
-  const dir = typeof flags.dir === "string" ? flags.dir : "global";
+  const dir = flags.dir === "local" ? "local" : "global";
+
+  if (!enable && flags.dir) {
+    console.error("Error: Storage can only be set with enable.");
+    process.exit(1);
+  }
+  if (hasSession && !positional[0]) {
+    console.error("Error: session-id is required when using -s");
+    process.exit(1);
+  }
+  if (
+    positional.length !== (hasSession ? 1 : 0) ||
+    (hasSession && !/^[a-zA-Z0-9_-]{1,256}$/.test(positional[0])) ||
+    args.some(
+      (arg) =>
+        arg.startsWith("-") &&
+        ![
+          "-g",
+          "--global",
+          "-l",
+          "--local",
+          "-s",
+          "--session",
+          "-d",
+          "--dir",
+        ].includes(arg),
+    ) ||
+    args.filter((arg) => arg === "-d" || arg === "--dir").length > 1 ||
+    (flags.dir && hasLocal && !hasGlobal && !hasSession)
+  ) {
+    console.error(
+      "Error: Invalid trace options. Use -g or -s with -d global|local.",
+    );
+    process.exit(1);
+  }
+  if (flags.dir && hasSession) {
+    const pinned = store.sessionStorage(
+      positional[0],
+      GLOBAL_TRACE_DIR,
+      LOCAL_TRACE_DIR,
+    );
+    if (pinned && pinned !== dir) {
+      console.error(
+        "Error: Cannot switch storage for a recorded session (" + pinned + ").",
+      );
+      process.exit(1);
+    }
+  }
 
   const enabled: string[] = [];
 
   if (hasGlobal || !anyScope) {
     await record.initStateManager(GLOBAL_TRACE_DIR);
-    record.setGlobalTraceEnabled(enable, GLOBAL_TRACE_DIR);
-    record.setStoragePreference(dir as "global" | "local", GLOBAL_TRACE_DIR);
+    if (flags.dir) record.setGlobalTraceEnabled(enable, GLOBAL_TRACE_DIR, dir);
+    else record.setGlobalTraceEnabled(enable, GLOBAL_TRACE_DIR);
     enabled.push("global");
   }
 
@@ -34,15 +81,15 @@ export async function cmdSetEnabled(
 
   if (hasSession) {
     const sessionId = positional[0];
-    if (!sessionId) {
-      console.error("Error: session-id is required when using -s");
-      process.exit(1);
-    }
     await record.initStateManager(GLOBAL_TRACE_DIR);
-    record.setSessionEnabled(sessionId, enable, GLOBAL_TRACE_DIR);
     if (flags.dir) {
-      record.setSessionStoragePreference(sessionId, dir as "global" | "local", GLOBAL_TRACE_DIR);
+      record.setSessionStoragePreference(
+        sessionId,
+        dir,
+        GLOBAL_TRACE_DIR,
+      );
     }
+    record.setSessionEnabled(sessionId, enable, GLOBAL_TRACE_DIR);
     enabled.push("session");
   }
 
