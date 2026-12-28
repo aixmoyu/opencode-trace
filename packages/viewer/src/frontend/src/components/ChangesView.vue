@@ -155,16 +155,10 @@
 <script setup lang="ts">
 import { computed, reactive } from "vue";
 import BlockRenderer from "./BlockRenderer.vue";
-import type { Block } from "../utils/block-defs";
-
-interface Delta {
-  sys?: { added: Block[]; removed: Block[] };
-  tool?: { added: Block[]; removed: Block[] };
-  msgs?: { added: Block[]; removed: Block[] }[];
-}
+import type { Block, DisplayDelta } from "../utils/block-defs";
 
 const props = defineProps<{
-  changeData: { delta?: Delta } | null;
+  changeData: { delta?: DisplayDelta } | null;
 }>();
 
 const expandedSections = reactive({

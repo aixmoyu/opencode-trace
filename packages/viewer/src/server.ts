@@ -68,8 +68,8 @@ function validateSessionId(sessionId: string): boolean {
 }
 
 function validateRecordId(recordId: string): { valid: boolean; value: number } {
-  const num = parseInt(recordId, 10);
-  return { valid: !isNaN(num) && num > 0 && num <= 999999, value: num };
+  const num = Number(recordId);
+  return { valid: /^\d+$/.test(recordId) && num > 0 && num <= 999999, value: num };
 }
 
 function validateParams(
@@ -1033,7 +1033,8 @@ export async function createViewer(
     addr = "http://localhost:0";
   } else {
     await app.listen({ port, host: apiKey ? "0.0.0.0" : "127.0.0.1" });
-    addr = `http://localhost:${port}`;
+    const bound = app.server.address();
+    addr = `http://localhost:${bound && typeof bound === "object" ? bound.port : port}`;
   }
 
   if (options?.open) {

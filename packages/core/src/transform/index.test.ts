@@ -656,7 +656,7 @@ describe("sseAnthropicParse", () => {
     expect(textOf(result.messages[0].blocks)).toBe("hi");
   });
 
-  it("captures usage from message_start event (real API style)", () => {
+  it("preserves input and cache counts when later deltas only update cumulative output", () => {
     const raw =
       'event: message_start\n' +
       'data: {"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","model":"MiniMax-M3","content":[],"usage":{"input_tokens":100,"output_tokens":0,"cache_read_input_tokens":50,"cache_creation_input_tokens":10}}}\n\n' +
@@ -677,6 +677,10 @@ describe("sseAnthropicParse", () => {
       inputHitTokens: 50,
       outputTokens: null,
     });
+    const delta = (tokens: number) =>
+      'data: {"type":"message_delta","usage":{"output_tokens":' + tokens + '}}\n\n';
+    const stream = raw.replace("event: message_stop", delta(2) + delta(7) + "event: message_stop");
+    expect(sseAnthropicParse(stream).usage).toEqual({ ...result.usage, outputTokens: 7 });
   });
 });
 

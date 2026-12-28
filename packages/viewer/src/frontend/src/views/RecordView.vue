@@ -81,6 +81,7 @@
 </template>
 
 <script setup lang="ts">
+import type { TraceRecord, query } from "@opencode-trace/core";
 import { requestKind } from "../utils/trajectory";
 import { ref, computed, watch } from "vue";
 import { api } from "../composables/useApi";
@@ -103,20 +104,6 @@ const props = defineProps<{
   sessionId: string;
   recordId: string;
 }>();
-
-interface RecordData {
-  purpose?: string;
-  error?: { message: string };
-  id: number;
-  requestAt?: string;
-  responseAt?: string;
-  requestSentAt?: number;
-  firstTokenAt?: number;
-  lastTokenAt?: number;
-  request?: { url?: string; method?: string };
-  response?: { status?: number; headers?: unknown; body?: unknown };
-  provider?: string;
-}
 
 interface ParsedData {
   provider?: string;
@@ -152,22 +139,11 @@ interface Message {
   blocks?: Block[];
 }
 
-interface ChangeData {
-  requestId: number;
-  isUserCall?: boolean;
-  interRequestDuration?: number;
-  delta?: unknown;
-}
-
-interface TimelineData {
-  changes?: ChangeData[];
-}
-
 const loading = ref(true);
 const error = ref("");
-const record = ref<RecordData>({} as RecordData);
+const record = ref<Partial<TraceRecord>>({});
 const parsed = ref<ParsedData>({});
-const changeData = ref<ChangeData | null>(null);
+const changeData = ref<query.RequestChange | null>(null);
 const session = ref<{ title?: string }>({});
 const viewMode = ref<"changes" | "conversation" | "request" | "response">(
   "changes",
@@ -331,13 +307,13 @@ async function loadRecord() {
   error.value = "";
   try {
     const [rec, prs, tl, sess] = await Promise.all([
-      api<RecordData>(
+      api<TraceRecord>(
         `sessions/${encodeURIComponent(props.sessionId)}/records/${props.recordId}`,
       ),
       api<ParsedData>(
         `sessions/${encodeURIComponent(props.sessionId)}/records/${props.recordId}/parsed`,
       ),
-      api<TimelineData>(
+      api<query.SessionTimeline>(
         `sessions/${encodeURIComponent(props.sessionId)}/timeline`,
       ),
       api<{ session?: { title?: string } }>(

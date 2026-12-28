@@ -1,65 +1,60 @@
 name: CI
 
 on:
-  push:
-    branches: [main, develop]
   pull_request:
     branches: [main]
+  push:
+    branches: [develop]
+  # On main the release workflow calls these checks before it can publish.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
-          cache: "npm"
+          cache: npm
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build
-
-      - name: Run tests
-        run: npm run test
-
-  lint:
-    runs-on: ubuntu-latest
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "npm"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Check for generated JavaScript beside Viewer sources
+      - name: Reject tracked build artifacts
+        if: runner.os == 'Linux'
         run: |
-          git ls-files 'packages/viewer/src/frontend/**/*.js' | while IFS= read -r file; do
-            if test -f "${file%.js}.ts"; then
-              echo "Generated JavaScript shadows TypeScript source in $file"
+          git ls-files 'packages/*/src/version.ts' 'packages/viewer/src/frontend/**/*.js' | while IFS= read -r file; do
+            if [[ "$file" == */src/version.ts || -f "${file%.js}.ts" ]]; then
+              echo "::error file=$file::Generated file in the source tree"
               exit 1
             fi
           done
 
-      - name: Check types
-        run: npx tsc --noEmit
+      - run: npm ci
+
+      # Turbo builds each workspace before its Vitest suite, including the Vite bundle.
+      - name: Build, type-check server packages and run tests
+        run: npm test
+
+      - name: Check Viewer scripts, Vue templates and component tests
+        if: runner.os == 'Linux'
+        run: npm run lint
+
+      - name: Install packed workspaces and trace a local OpenCode tool call
+        if: runner.os == 'Linux'
+        # Install one glibc binary on Ubuntu instead of every optional Linux build.
+        run: |
+          npm install --prefix "$RUNNER_TEMP/host" --ignore-scripts --no-audit --no-fund @opencode/cli-linux-x64-baseline@2.6.7
+          export PATH="$RUNNER_TEMP/host/node_modules/@opencode/cli-linux-x64-baseline/bin:$PATH"
+          opencode --version
+          npm run test:st

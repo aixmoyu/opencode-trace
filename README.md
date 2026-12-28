@@ -317,18 +317,28 @@ HTTP Request → Plugin intercepts → Core-Parse parses → Core-Store stores �
 git clone https://github.com/aixmoyu/opencode-trace.git
 cd opencode-trace
 
-# Install dependencies
-npm install
+# Install locked dependencies, then build and test all four workspaces
+npm ci
+npm test
 
-# Build
-npm run build
+# Check Vue templates, frontend TypeScript and component tests
+npm run lint
 
-# Test
-npm run test
+# Linux, Node 24 and OpenCode 2.6.7 on PATH, after the build
+npm run test:st
 
 # Development mode (Watch + Viewer)
 npm run dev
 ```
+
+The system test installs the four local npm tarballs in a temporary directory.
+It runs OpenCode with an isolated home and a loopback model that asks it to
+read a test file, then compares the CLI and Viewer OTLP exports. Installing
+dependencies may need network access. The model requires no API key.
+
+Pull requests run the workspace suites on Linux and Windows. Linux also checks
+the frontend and runs the installed-package test. The release workflow runs
+the same checks on `main` before creating a version PR or publishing.
 
 ## Contributing
 

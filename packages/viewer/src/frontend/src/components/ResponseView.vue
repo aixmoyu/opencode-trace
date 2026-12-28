@@ -60,8 +60,8 @@ import JsonViewer from "./JsonViewer.vue";
 defineProps<{
   record: {
     captureWarning?: string;
-    error?: { message: string };
-    response?: { headers?: unknown; body?: unknown };
+    error?: { message: string } | null;
+    response?: { headers?: unknown; body?: unknown } | null;
   };
 }>();
 

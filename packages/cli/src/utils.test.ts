@@ -1,19 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-vi.mock("node:os", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:os")>();
-  return {
-    ...original,
-    homedir: () => process.env._TEST_DIR_ || original.homedir(),
-  };
-});
-
-vi.hoisted(() => {
-  process.env._TEST_DIR_ = "/tmp/opencode-trace-utils-test";
-});
 
 import {
   GLOBAL_TRACE_DIR,
@@ -25,19 +12,14 @@ import {
 } from "./utils.js";
 import { store } from "@opencode-trace/core";
 
-let testDir: string;
-
 beforeEach(() => {
-  testDir = mkdtempSync(join(tmpdir(), "cli-utils-test-"));
-  process.env._TEST_DIR_ = testDir;
+  vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
     throw new Error(`exit_${code}`);
   }) as never);
 });
 
 afterEach(() => {
-  rmSync(testDir, { recursive: true, force: true });
-  delete process.env._TEST_DIR_;
   vi.restoreAllMocks();
 });
 
@@ -54,28 +36,16 @@ describe("parseRange", () => {
     expect(parseRange("2:", 10)).toEqual({ start: 2, end: null });
   });
 
-  it("throws exit_1 when single-number start is 0", () => {
-    expect(() => parseRange("0", 10)).toThrow("exit_1");
-  });
-
-  it("throws exit_1 when range start is 0", () => {
-    expect(() => parseRange("0:5", 10)).toThrow("exit_1");
-  });
-
-  it("throws exit_1 when end equals start", () => {
-    expect(() => parseRange("3:3", 10)).toThrow("exit_1");
-  });
-
-  it("throws exit_1 when end is less than start", () => {
-    expect(() => parseRange("3:2", 10)).toThrow("exit_1");
-  });
-
-  it("throws exit_1 on invalid format 'abc'", () => {
-    expect(() => parseRange("abc", 10)).toThrow("exit_1");
-  });
-
-  it("throws exit_1 on too many colons '1:2:3'", () => {
-    expect(() => parseRange("1:2:3", 10)).toThrow("exit_1");
+  it.each([
+    ["0", "Request ID must be >= 1"],
+    ["0:5", "Range start must be >= 1"],
+    ["3:3", "Range end must be > start"],
+    ["3:2", "Range end must be > start"],
+    ["abc", "Invalid range format"],
+    ["1:2:3", "Invalid range format"],
+  ])("rejects invalid range %s", (input, reason) => {
+    expect(() => parseRange(input, 10)).toThrow("exit_1");
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining(reason));
   });
 });
 
@@ -159,29 +129,13 @@ describe("parseFlags", () => {
     expect(flags.req).toBe("3");
   });
 
-  it("accepts -o /path", () => {
-    const { flags } = parseFlags(["-o", "/tmp/x"]);
-    expect(flags.output).toBe("/tmp/x");
+  it("keeps an output path containing spaces intact", () => {
+    const output = join(tmpdir(), "some folder", "export.json");
+    expect(parseFlags(["-o", output]).flags.output).toBe(output);
   });
 
-  it("accepts -t metadata", () => {
-    const { flags } = parseFlags(["-t", "metadata"]);
-    expect(flags.type).toBe("metadata");
-  });
-
-  it("accepts -t conversation", () => {
-    const { flags } = parseFlags(["-t", "conversation"]);
-    expect(flags.type).toBe("conversation");
-  });
-
-  it("accepts -t changes", () => {
-    const { flags } = parseFlags(["-t", "changes"]);
-    expect(flags.type).toBe("changes");
-  });
-
-  it("accepts -t raw", () => {
-    const { flags } = parseFlags(["-t", "raw"]);
-    expect(flags.type).toBe("raw");
+  it.each(["metadata", "conversation", "changes", "raw", "otlp"])("accepts -t %s", (type) => {
+    expect(parseFlags(["-t", type]).flags.type).toBe(type);
   });
 
   it("throws exit_1 for -t invalid", () => {
@@ -252,6 +206,24 @@ describe("parseFlags", () => {
 });
 
 describe("findSessionTraceDir", () => {
+  beforeEach(() => {
+    vi.spyOn(store, "sessionStorage").mockReturnValue(null);
+  });
+
+  it("refuses split storage even when a session has metadata", () => {
+    vi.mocked(store.sessionStorage).mockReturnValue("split");
+    const read = vi.spyOn(store, "readSessionMetadata").mockReturnValue({ title: "partial" } as never);
+    expect(() => findSessionTraceDir("split")).toThrow(/both global and project/);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("uses recorded data before a stale local metadata-only copy", () => {
+    vi.mocked(store.sessionStorage).mockReturnValue("global");
+    const read = vi.spyOn(store, "readSessionMetadata").mockReturnValue({ title: "local" } as never);
+    expect(findSessionTraceDir("recorded")).toBe(GLOBAL_TRACE_DIR);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("returns LOCAL_TRACE_DIR when session metadata is in local dir", () => {
     vi.spyOn(store, "readSessionMetadata").mockImplementation(
       (_id: string, dir: string) => {

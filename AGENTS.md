@@ -23,15 +23,17 @@ npm run clean           # turbo run clean (rm -rf dist *.tsbuildinfo)
 npm run dev             # concurrently "tsc -b --watch" "nodemon viewer"
 npm run cli             # node packages/cli/dist/index.js
 npm run viewer          # node packages/viewer/dist/cli.js
-npx tsc --noEmit        # type-check all packages (CI lint job)
+npm run lint            # vue-tsc for the Viewer after building core
+npm run test:st         # installed packages with OpenCode 2.6.7 on Linux after build
 ```
 
 ## Testing
 
 - Vitest, tests colocated: `packages/*/src/**/*.test.ts`
-- Root vitest.config uses jsdom env (for Vue components) and excludes `dist/` + `src/viewer/frontend/`
-- `packages/core/vitest.config.ts` sets `globals: true`
-- Viewer uses `@vue/test-utils` for component tests
+- Root Vitest discovers the four workspace projects and uses each package's configuration.
+- Use unit tests for parser variants, accounting, ranges and timeline projection. Use Vue Test Utils with jsdom for UI state and asynchronous selection.
+- Use Node and Fastify injection for HTTP contracts. Use real temporary directories for cache invalidation, recovery, deletion and locking on both Linux and Windows.
+- Keep `tests/system` focused on installed npm packages, host hooks, the compiled Viewer and CLI/HTTP interoperability. It uses an isolated home and a loopback model. Verify layout and hit-testing in a browser when changing the timeline.
 - Tests always run after build (turbo `dependsOn: ["build"]`)
 
 ## Build Quirks
@@ -59,13 +61,11 @@ Monorepo versioning is managed by [Changesets](https://github.com/changesets/cha
 
 2. Open a PR to `main`. CI runs normal build + tests.
 
-3. On merge, `.github/workflows/changesets.yml` detects pending changesets and automatically
+3. On merge, `.github/workflows/changesets.yml` calls the read-only CI workflow. After both platforms pass it detects pending changesets and automatically
    opens/updates a **`Version Packages`** PR containing the version bumps, internal dependency
    updates, and `CHANGELOG.md` entries for each affected package.
 
-4. Merge the `Version Packages` PR → the same workflow publishes to npm
-   (in dependency order: `core` → `cli` → `plugin` → `viewer`, skipping already-published versions)
-   and creates a GitHub Release with provenance.
+4. A maintainer merges the version PR. After verification the workflow publishes unpublished versions to npm with provenance and creates GitHub Releases.
 
 ### Internal Dependency Sync
 

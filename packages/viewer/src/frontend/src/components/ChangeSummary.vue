@@ -4,16 +4,10 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
-import type { Block } from "../utils/block-defs";
-
-interface Delta {
-  sys?: { added: Block[]; removed: Block[] };
-  tool?: { added: Block[]; removed: Block[] };
-  msgs?: { added: Block[]; removed: Block[] }[];
-}
+import type { Block, DisplayDelta } from "../utils/block-defs";
 
 const props = defineProps<{
-  change: { delta?: Delta } | null;
+  change: { delta?: DisplayDelta } | null;
 }>();
 
 const parts = computed(() => {
