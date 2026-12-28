@@ -14,6 +14,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 export interface SSEParseResult {
+  model?: string;
   messages: Entry[];
   usage: Conversation["usage"];
 }
@@ -28,6 +29,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
   let content = "";
   let reasoningContent = "";
   const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+  let model: string | undefined;
   let usage: Conversation["usage"] = null;
 
   for (const event of events) {
@@ -35,6 +37,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
     try {
       const parsed = JSON.parse(event.data);
       if (!isRecord(parsed)) continue;
+      if (typeof parsed.model === "string") model = parsed.model;
 
       if (isRecord(parsed.usage)) {
         usage = chatUsage(parsed.usage);
@@ -74,7 +77,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
   }
 
   if (content === "" && toolCalls.size === 0 && reasoningContent === "") {
-    return { messages: [], usage };
+    return { model, messages: [], usage };
   }
 
   const blocks: Block[] = [];
@@ -92,7 +95,7 @@ export function sseOpenaiChatParse(raw: string): SSEParseResult {
     blocks.push(createTextBlock(""));
   }
 
-  return { messages: [createMsgEntry("assistant", blocks)], usage };
+  return { model, messages: [createMsgEntry("assistant", blocks)], usage };
 }
 
 export function sseOpenaiResponsesToMessages(raw: string): Entry[] {
@@ -108,6 +111,7 @@ export function sseOpenaiResponsesParse(raw: string): SSEParseResult {
   const toolCalls: { id: string; name: string; arguments: string }[] = [];
   const toolCallArgs: Map<number, { id: string; name: string; args: string }> =
     new Map();
+  let model: string | undefined;
   let usage: Conversation["usage"] = null;
 
   for (const event of events) {
@@ -115,6 +119,7 @@ export function sseOpenaiResponsesParse(raw: string): SSEParseResult {
     try {
       const parsed = JSON.parse(event.data);
       if (!isRecord(parsed)) continue;
+      if (isRecord(parsed.response) && typeof parsed.response.model === "string") model = parsed.response.model;
       const type = parsed.type;
 
       if (isRecord(parsed.usage)) {
@@ -261,7 +266,7 @@ export function sseOpenaiResponsesParse(raw: string): SSEParseResult {
     msgs.push(createMsgEntry("assistant", blocks));
   }
 
-  return { messages: msgs, usage };
+  return { model, messages: msgs, usage };
 }
 
 export function sseAnthropicToMessages(raw: string): Entry[] {
@@ -274,6 +279,7 @@ export function sseAnthropicParse(raw: string): SSEParseResult {
   let content = "";
   let thinking = "";
   const toolCalls: { id: string; name: string; arguments: string }[] = [];
+  let model: string | undefined;
   let usage: Conversation["usage"] = null;
 
   for (const event of events) {
@@ -281,6 +287,7 @@ export function sseAnthropicParse(raw: string): SSEParseResult {
     try {
       const parsed = JSON.parse(event.data);
       if (!isRecord(parsed)) continue;
+      if (isRecord(parsed.message) && typeof parsed.message.model === "string") model = parsed.message.model;
       const type = parsed.type;
 
       const usageData =
@@ -338,7 +345,7 @@ export function sseAnthropicParse(raw: string): SSEParseResult {
   }
 
   if (content === "" && toolCalls.length === 0 && thinking === "") {
-    return { messages: [], usage };
+    return { model, messages: [], usage };
   }
 
   const blocks: Block[] = [];
@@ -356,7 +363,7 @@ export function sseAnthropicParse(raw: string): SSEParseResult {
     blocks.push(createTextBlock(""));
   }
 
-  return { messages: [createMsgEntry("assistant", blocks)], usage };
+  return { model, messages: [createMsgEntry("assistant", blocks)], usage };
 }
 
 export { parseSSE, isSSEData } from "./sse.js";

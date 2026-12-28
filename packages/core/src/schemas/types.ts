@@ -5,6 +5,7 @@ export const TraceRequestSchema = z.object({
   url: z.string(),
   headers: z.record(z.string(), z.string()),
   body: z.unknown(),
+  bodyWarning: z.string().optional(),
 });
 
 export const TraceResponseSchema = z.object({

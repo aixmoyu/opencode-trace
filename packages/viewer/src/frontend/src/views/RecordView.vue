@@ -57,6 +57,9 @@
       </div>
 
       <div class="record-view-content">
+        <div v-if="parsed.inputWarning && viewMode !== 'request'" class="error-banner">
+          {{ parsed.inputWarning }}
+        </div>
         <template v-if="viewMode === 'changes'">
           <ChangesView :change-data="changeData" />
         </template>
@@ -66,7 +69,7 @@
         </template>
 
         <template v-else-if="viewMode === 'request'">
-          <RequestView :record="record" />
+          <RequestView :record="record" :input-warning="parsed.inputWarning" />
         </template>
 
         <template v-else-if="viewMode === 'response'">
@@ -117,6 +120,8 @@ interface RecordData {
 
 interface ParsedData {
   provider?: string;
+  inputWarning?: string;
+  stream?: boolean;
   model?: string;
   usage?: {
     inputMissTokens?: number;
@@ -174,7 +179,7 @@ const displaySubtitle = computed(() =>
 );
 
 const isStream = computed(
-  () => record.value.requestSentAt != null && record.value.firstTokenAt != null,
+  () => parsed.value.stream || (record.value.requestSentAt != null && record.value.firstTokenAt != null),
 );
 
 const isUserCall = computed(() => changeData.value?.isUserCall ?? false);

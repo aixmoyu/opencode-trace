@@ -5,7 +5,7 @@
  * This ensures the viewer detects stale cached parsed files 
  * after a core/plugin upgrade.
  */
-export const PARSED_CACHE_VERSION = "3";
+export const PARSED_CACHE_VERSION = "4";
 
 import "./openai-chat.js";
 import "./openai-responses.js";

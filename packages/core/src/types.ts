@@ -3,6 +3,7 @@ export interface TraceRequest {
   url: string;
   headers: Record<string, string>;
   body: unknown;
+  bodyWarning?: string;
 }
 
 export interface TraceResponse {

@@ -185,15 +185,8 @@ export class FallbackReconciler {
             join(sessionDir, "timeline.ndjson"),
             JSON.stringify({
               ...store.timelineSource(record, await fs.stat(targetPath)),
+              ...store.buildTimelineEntry(record, parsed),
               seq: target,
-              purpose: record.purpose,
-              requestAt: record.requestAt,
-              responseAt: record.responseAt,
-              method: record.request.method,
-              url: record.request.url,
-              status: response?.status ?? 0,
-              provider: parsed.provider,
-              model: parsed.model,
             }) + "\n",
           );
           store.invalidateReadCacheForSeq(this.traceDir, session, target);

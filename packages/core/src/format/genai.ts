@@ -158,6 +158,7 @@ export function genAiAttributes(
     "gen_ai.request.model": typeof model === "string" ? model : (parsed.model ?? undefined),
     "gen_ai.response.model": record.response ? (parsed.model ?? undefined) : undefined,
     "gen_ai.request.stream": parsed.stream,
+    "opencode_trace.input_warning": parsed.inputWarning,
     "gen_ai.system_instructions": parsed.sys?.blocks.map(toPart),
     "gen_ai.tool.definitions": parsed.tool?.blocks.map(toPart),
     "gen_ai.input.messages": input,

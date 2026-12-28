@@ -64,6 +64,9 @@
         <div v-if="record?.error" class="error-banner">
           {{ record.error.message }}
         </div>
+        <div v-if="attributes['opencode_trace.input_warning']" class="error-banner">
+          {{ attributes["opencode_trace.input_warning"] }}
+        </div>
         <details v-if="attributes['gen_ai.system_instructions']?.length">
           <summary>System prompt</summary>
           <pre
@@ -138,7 +141,11 @@
         </p>
       </template>
       <JsonViewer v-else-if="tab === 'GenAI'" :data="attributes" />
-      <RequestView v-else-if="tab === 'Request' && record" :record="record" />
+      <RequestView
+        v-else-if="tab === 'Request' && record"
+        :record="record"
+        :input-warning="attributes['opencode_trace.input_warning']"
+      />
       <template v-else-if="record">
         <ResponseView :record="record" />
       </template>

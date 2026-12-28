@@ -92,6 +92,40 @@ describe("Viewer regression scenarios", () => {
     });
   }
 
+  it("replaces empty v3 gzip parses with streamed replies and warns about the unavailable input", async () => {
+    const id = "old_gzip";
+    metadata(id, {});
+    const dir = join(traceDir, id);
+    const raw = JSON.parse(request());
+    raw.request.headers = { "content-encoding": "gzip" };
+    raw.request.body = "\x1f\ufffd\x08\x00";
+    raw.response.headers = { "content-type": "text/event-stream" };
+    raw.response.body =
+      'data: {"model":"local","choices":[{"delta":{"content":"已完成"}}]}\n\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":17,"completion_tokens":6}}\n\ndata: [DONE]\n\n';
+    const source = JSON.stringify(raw);
+    writeFileSync(join(dir, "1.json"), source);
+    writeFileSync(join(dir, "1.parsed"), JSON.stringify({ _pcv: "3", msgs: [], usage: null, stream: false }));
+    viewer = await createViewer({ traceDir, noListen: true });
+    const get = async (suffix: string) =>
+      (await viewer.app!.inject("/api/sessions/" + id + suffix)).json();
+    const summary = { model: "local", assistant: "已完成", inputTokens: 17, outputTokens: 6, inputWarning: expect.stringContaining("gzip") };
+    expect((await get("/timeline")).recordMeta[0]).toMatchObject(summary);
+    await vi.waitFor(() => {
+      const index = JSON.parse(readFileSync(join(dir, "timeline.ndjson"), "utf8"));
+      expect(index).toMatchObject({ model: "local", inputTokens: 17, outputTokens: 6 });
+    });
+    expect((await get("/timeline")).recordMeta[0]).toMatchObject(summary);
+    await vi.waitFor(() =>
+      expect(store.getCachedParsed(id, 1, { traceDir })).toMatchObject({ stream: true, inputMessageCount: 0 }),
+    );
+    const attrs = await get("/records/1/genai");
+    expect(attrs["gen_ai.input.messages"]).toEqual([]);
+    expect(attrs["gen_ai.output.messages"][0].parts[0].content).toBe("已完成");
+    expect(attrs["opencode_trace.input_warning"]).toContain("gzip");
+    expect(readFileSync(join(dir, "1.json"), "utf8")).toBe(source);
+  });
+
   it("joins observed executions on cold and cached timelines and preserves them in renamed ZIP and OTLP exports", async () => {
     const id = "tool_trace";
     metadata(id, {});

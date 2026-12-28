@@ -33,6 +33,7 @@ function summarizeStep({ id, parsed }: { id: number; parsed: parse.Conversation 
   while (resultStart && parsed.msgs[resultStart - 1].blocks.some(b => b.type === "tr")) resultStart--;
   const usage = parsed.usage;
   return {
+    inputWarning: parsed.inputWarning,
     inputTokens: parse.totalInputTokens(usage),
     outputTokens: usage?.outputTokens,
     reasoning: output.find(b => b.type === "thinking")?.thinking.slice(0, 160),
@@ -339,23 +340,12 @@ export async function createViewer(
       // Fire-and-forget rebuild timeline.ndjson from full-parse results
       // so subsequent requests use the fast ndjson path
       const rebuilt: store.TimelineEntry[] = [];
-      for (const rec of records) {
+      for (const [index, rec] of records.entries()) {
         try {
           const source = sources.get(rec.id);
           if (!source) continue;
           rebuilt.push({
-            seq: rec.id,
-            url: rec.request.url,
-            method: rec.request.method,
-            purpose: rec.purpose,
-            requestAt: rec.requestAt,
-            responseAt: rec.responseAt,
-            status: rec.response?.status ?? 0,
-            provider: parse.detectProvider(rec.request.url, rec.request.body),
-            model: null,
-            inputTokens: null,
-            outputTokens: null,
-            totalDurationMs: Date.parse(rec.responseAt) - Date.parse(rec.requestAt),
+            ...store.buildTimelineEntry(rec, parsedRecords[index].parsed),
             ...store.timelineSource(rec, source),
           });
         } catch {

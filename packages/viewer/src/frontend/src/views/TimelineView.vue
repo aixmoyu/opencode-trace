@@ -21,6 +21,10 @@
       </button>
     </header>
     <div v-if="downloadError" class="error-banner">{{ downloadError }}</div>
+    <div v-if="missingInputs" class="input-notice" role="status">
+      Request body unavailable for {{ missingInputs }} of {{ records.length }} requests.
+      User input and tool results may be missing.
+    </div>
     <div v-show="stats" class="stats">
       <MetadataCard title="Session Statistics" :sections="metadataSections" />
     </div>
@@ -262,6 +266,7 @@ type Change = query.RequestChange;
 
 interface RecordMeta {
   id: number;
+  inputWarning?: string;
   model?: string;
   user?: string;
   assistant?: string;
@@ -310,6 +315,9 @@ const loading = ref(true);
 const error = ref("");
 const records = ref<Record[]>([]);
 const timeline = ref<TimelineData>({});
+const missingInputs = computed(
+  () => timeline.value.recordMeta?.filter((r) => r.inputWarning).length ?? 0,
+);
 const metadata = ref<Metadata | null>(null);
 const session = ref<{ title?: string }>({});
 const sortMode = ref("time_asc");
@@ -1007,6 +1015,11 @@ watch(
   --think: #8151bb;
   --tool: #98560a;
   --result: #087c5a;
+}
+.input-notice {
+  padding: 5px 14px;
+  background: color-mix(in srgb, var(--tool) 9%, transparent);
+  border-bottom: 1px solid var(--border);
 }
 .titlebar,
 .tools,

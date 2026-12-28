@@ -1206,8 +1206,8 @@ describe("TracePlugin - coverage gap tests", () => {
     errorSpy.mockRestore();
   });
 
-  test("captureRequestMeta falls back to empty body when clone().text() rejects", async () => {
-    const textSpy = vi.spyOn(Request.prototype, "text").mockRejectedValue(
+  test("captureRequestMeta falls back to empty body when clone().arrayBuffer() rejects", async () => {
+    const bodySpy = vi.spyOn(Request.prototype, "arrayBuffer").mockRejectedValue(
       new Error("body stream locked"),
     );
     const errorSpy = vi.spyOn(logger, "error").mockImplementation(
@@ -1245,11 +1245,11 @@ describe("TracePlugin - coverage gap tests", () => {
 
     expect(
       errorSpy.mock.calls.some((c) =>
-        /Failed to clone request body/i.test(String(c[0])),
+        /Failed to read or decode request body/i.test(String(c[0])),
       ),
     ).toBe(true);
 
-    textSpy.mockRestore();
+    bodySpy.mockRestore();
     errorSpy.mockRestore();
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { store } from "@opencode-trace/core";
 import entry from "./trace.js";
@@ -73,6 +74,63 @@ async function respond(event: Awaited<ReturnType<typeof begin>>, text: string) {
   await hooks["http.response"]({ ...event, response });
 }
 const path = (name: string) => join(root, sessionID, name);
+
+it("records OpenCode gzip JSON and streamed tools without changing either wire body", async () => {
+  const body = {
+    model: "alias", stream: true,
+    tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+    messages: [
+      { role: "user", content: "请读文件" },
+      { role: "tool", tool_call_id: "old", content: "文件内容" },
+    ],
+  };
+  const wire = Uint8Array.from(gzipSync(JSON.stringify(body)));
+  const request = new Request("https://opencode.ai/inference/openai/v1/chat/completions", {
+    method: "POST", body: wire,
+    headers: { "content-encoding": "gzip", "content-type": "application/json" },
+  });
+  const sse =
+    'data: {"model":"actual","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"read","arguments":"{}"}}]}}]}\n\n' +
+    'data: {"choices":[],"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens":3}}\n\ndata: [DONE]\n\n';
+  const event = {
+    request, sessionID, kind: "primary",
+    response: new Response(sse, { headers: { "content-type": "text/event-stream" } }),
+  };
+  await hooks["http.request"](event);
+  expect(request.headers.get("content-encoding")).toBe("gzip");
+  expect(new Uint8Array(await request.arrayBuffer())).toEqual(wire);
+  await hooks["http.response"](event);
+  expect(await event.response.text()).toBe(sse);
+  await flushAndStop();
+  expect(store.getRecord(sessionID, 1, { traceDir: root })?.request.body).toEqual(body);
+  expect(JSON.parse(readFileSync(path("1.parsed"), "utf8"))).toMatchObject({
+    stream: true, inputMessageCount: 2, model: "actual",
+    tool: { blocks: [{ type: "td", name: "read" }] },
+    msgs: [
+      { role: "user", blocks: [{ text: "请读文件" }] },
+      { role: "tool", blocks: [{ type: "tr", content: "文件内容" }] },
+      { role: "assistant", blocks: [{ type: "tc", id: "call", name: "read" }] },
+    ],
+  });
+  expect(JSON.parse(readFileSync(path("timeline.ndjson"), "utf8"))).toMatchObject({
+    model: "actual", inputTokens: 10, outputTokens: 3,
+  });
+});
+
+it("keeps the response and flags invalid compression without writing lossy text", async () => {
+  const request = new Request("https://example.test/v1/chat/completions", {
+    method: "POST", body: new Uint8Array([0x1f, 0x8b, 0x08]),
+    headers: { "content-encoding": "gzip" },
+  });
+  const event = { request, sessionID, kind: "primary" };
+  await hooks["http.request"](event);
+  await respond(event, "still here");
+  await flushAndStop();
+  const record = store.getRecord(sessionID, 1, { traceDir: root });
+  expect(record?.request.body).toBeNull();
+  expect(record?.request.bodyWarning).toContain("Input unavailable");
+  expect(record?.response?.body).toEqual({ text: "still here" });
+});
 
 it("keeps slow requests independent of a retry and retires only unclaimed model reservations at idle", async () => {
   const lost = await begin();

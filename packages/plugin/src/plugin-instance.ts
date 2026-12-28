@@ -1,5 +1,6 @@
-import { AsyncWriteQueue, TimelineEntry } from "./write-queue.js";
+import { AsyncWriteQueue } from "./write-queue.js";
 import { FallbackReconciler } from "./fallback-reconciler.js";
+import { readRequestText } from "./request-body.js";
 import { redactHeaders } from "./redact.js";
 import { reserve, release } from "./reservation.js";
 import {
@@ -313,23 +314,7 @@ export class TracePlugin {
         error,
         { requestSentAt: meta.requestSentAt },
       );
-      const timelineEntry = this.buildTimelineEntry(
-        meta.session,
-        meta.seq,
-        meta.purpose,
-        meta.requestAt,
-        meta.traceReq,
-        null,
-        error,
-      );
-      await this.writeQueue.enqueue(
-        meta.session,
-        meta.seq,
-        record,
-        timelineEntry,
-        meta.traceDir,
-      );
-      this.writeParsedCacheAsync(meta.session, meta.seq, record, meta.traceDir);
+      this.enqueueRecord(meta.session, record, meta.traceDir);
       throw err;
     }
 
@@ -450,13 +435,12 @@ export class TracePlugin {
     const requestAt = new Date().toISOString();
 
     let reqBodyText = "";
+    let bodyWarning: string | undefined;
     try {
-      reqBodyText = await req.clone().text();
-    } catch (err) {
-      logger.error("Failed to clone request body", {
-        url: req.url,
-        error: String(err),
-      });
+      reqBodyText = await readRequestText(req);
+    } catch {
+      bodyWarning = "Input unavailable. The recorder could not read or decode the request body.";
+      logger.error("Failed to read or decode request body", { seq });
     }
     const reqBody = this.parseBody(reqBodyText);
 
@@ -473,6 +457,7 @@ export class TracePlugin {
       url: req.url,
       headers: redactHeaders(this.headersToObject(req.headers)),
       body: reqBody,
+      bodyWarning,
     };
 
     return {
@@ -605,17 +590,7 @@ export class TracePlugin {
       );
       if (latencyMeta?.captureWarning)
         record.captureWarning = latencyMeta.captureWarning;
-      const timelineEntry = this.buildTimelineEntry(
-        session,
-        seq,
-        purpose,
-        requestAt,
-        traceReq,
-        traceRes,
-        null,
-      );
-      await this.writeQueue.enqueue(session, seq, record, timelineEntry, dir);
-      this.writeParsedCacheAsync(session, seq, record, dir);
+      this.enqueueRecord(session, record, dir);
     } catch (err) {
       const error =
         err instanceof Error
@@ -639,85 +614,27 @@ export class TracePlugin {
       );
       if (latencyMeta?.captureWarning)
         record.captureWarning = latencyMeta.captureWarning;
-      const timelineEntry = this.buildTimelineEntry(
-        session,
-        seq,
-        purpose,
-        requestAt,
-        traceReq,
-        null,
-        error,
-      );
-      await this.writeQueue.enqueue(session, seq, record, timelineEntry, dir);
-      this.writeParsedCacheAsync(session, seq, record, dir);
+      this.enqueueRecord(session, record, dir);
     }
   }
 
-  private buildTimelineEntry(
-    _session: string,
-    seq: number,
-    purpose: string,
-    requestAt: string,
-    traceReq: TraceRequest,
-    traceRes: TraceResponse | null,
-    error: { message: string; stack?: string } | null,
-  ): TimelineEntry {
-    const responseAt = new Date().toISOString();
-    const requestTime = new Date(requestAt).getTime();
-    const responseTime = new Date(responseAt).getTime();
-    const totalDurationMs = responseTime - requestTime;
-
-    let provider: string | null = null;
-    let model: string | null = null;
-    let inputTokens: number | null = null;
-    let outputTokens: number | null = null;
-
-    if (
-      traceRes?.body &&
-      typeof traceRes.body === "object" &&
-      traceRes.body !== null
-    ) {
-      const body = traceRes.body as Record<string, unknown>;
-      if (typeof body.model === "string") model = body.model;
-      if (body.usage && typeof body.usage === "object") {
-        const usage = body.usage as Record<string, unknown>;
-        if (typeof usage.input_tokens === "number")
-          inputTokens = usage.input_tokens;
-        if (typeof usage.output_tokens === "number")
-          outputTokens = usage.output_tokens;
-        if (typeof usage.prompt_tokens === "number")
-          inputTokens = usage.prompt_tokens;
-        if (typeof usage.completion_tokens === "number")
-          outputTokens = usage.completion_tokens;
-      }
+  private enqueueRecord(session: string, record: TraceRecord, dir: string): void {
+    let parsed: parse.Conversation | undefined;
+    try {
+      parsed = parse.detectAndParse(record);
+    } catch {
+      // Parser failures must never prevent saving the exchange.
     }
-
-    if (
-      traceReq.url.includes("openai.com") ||
-      traceReq.url.includes("api.openai")
-    ) {
-      provider = "openai";
-    } else if (
-      traceReq.url.includes("anthropic.com") ||
-      traceReq.url.includes("api.anthropic")
-    ) {
-      provider = "anthropic";
+    const entry = store.buildTimelineEntry(record, parsed);
+    this.writeQueue.enqueue(session, record.id, record, entry, dir);
+    if (parsed) {
+      this.writeQueue.writeParsedCache(
+        session,
+        record.id,
+        { ...parsed, _pcv: parse.PARSED_CACHE_VERSION },
+        dir,
+      );
     }
-
-    return {
-      seq,
-      url: traceReq.url,
-      method: traceReq.method,
-      purpose,
-      requestAt,
-      responseAt: error ? null : responseAt,
-      status: error ? 0 : (traceRes?.status ?? 0),
-      provider,
-      model,
-      inputTokens,
-      outputTokens,
-      totalDurationMs,
-    };
   }
 
   private sanitizeStackTrace(stack?: string): string | undefined {
@@ -753,30 +670,6 @@ export class TracePlugin {
       firstTokenAt: latency?.firstTokenAt ?? undefined,
       lastTokenAt: latency?.lastTokenAt ?? undefined,
     };
-  }
-
-  private writeParsedCacheAsync(
-    session: string,
-    seq: number,
-    record: TraceRecord,
-    traceDir?: string,
-  ): void {
-    try {
-      const parsed = parse.detectAndParse(
-        record as Parameters<typeof parse.detectAndParse>[0],
-      );
-      this.writeQueue.writeParsedCache(
-        session,
-        seq,
-        {
-          ...(parsed as unknown as Record<string, unknown>),
-          _pcv: parse.PARSED_CACHE_VERSION,
-        },
-        traceDir,
-      );
-    } catch {
-      // fail silently — parsed cache is optional
-    }
   }
 
   async flush(): Promise<void> {

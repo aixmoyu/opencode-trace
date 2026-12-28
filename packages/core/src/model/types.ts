@@ -69,6 +69,8 @@ export interface Conversation {
   tool?: Entry;
   /** Boundary between replayed context and this exchange's generated messages. */
   inputMessageCount?: number;
+  /** The captured request body was unavailable. Response data is independent. */
+  inputWarning?: string;
   msgs: Entry[];
   usage: {
     inputMissTokens: number | null;

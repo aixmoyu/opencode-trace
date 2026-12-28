@@ -329,6 +329,55 @@ describe("detectAndParse", () => {
     expect(assistantMsg.blocks[0]).toEqual({ type: "text", text: "Hello world" });
   });
 
+  it("recovers streamed output, calls and usage from legacy gzip traces without inventing input", () => {
+    const record = makeRecord({
+      request: {
+        method: "POST",
+        url: "https://opencode.ai/inference/openai/v1/chat/completions",
+        headers: { "content-encoding": "gzip" },
+        body: "\x1f\ufffd\x08\x00\ufffd",
+      },
+      response: {
+        status: 200,
+        statusText: "OK",
+        headers: { "content-type": "text/event-stream" },
+        body: ': ping\r\n\r\ndata: {"model":"demo","choices":[{"delta":{"reasoning_content":"plan"}}]}\r\n\r\n' +
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{"}}]}}]}\n\n' +
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}\n\n' +
+          'data: {"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":5}}\n\ndata: [DONE]\n\n',
+      },
+    });
+    const parsed = detectAndParse(record);
+    expect(parsed.inputWarning).toContain("gzip");
+    expect(parsed).toMatchObject({
+      model: "demo", stream: true, inputMessageCount: 0,
+      msgs: [{ role: "assistant", blocks: [
+        { type: "thinking", thinking: "plan" },
+        { type: "tc", id: "a", name: "read", arguments: "{}" },
+      ] }],
+      usage: { inputMissTokens: 30, outputTokens: 5 },
+    });
+    expect(extractUsage(record)).toEqual(parsed.usage);
+  });
+
+  it.each([
+    ["responses", { type: "response.created", response: { model: "demo" } }],
+    ["messages", { type: "message_start", message: { model: "demo" } }],
+  ])("finds the model in a %s stream with missing request data", (path, event) => {
+    const record = makeRecord({
+      request: { method: "POST", url: "https://example.org/v1/" + path, headers: {}, body: null },
+      response: { status: 200, statusText: "OK", headers: {}, body: "data: " + JSON.stringify(event) + "\n\n" },
+    });
+    expect(detectAndParse(record)).toMatchObject({ stream: true, model: "demo" });
+  });
+
+  it("does not mistake inline data URLs for SSE events", () => {
+    const record = makeRecord({
+      response: { status: 400, statusText: "Error", headers: {}, body: "invalid data:image/png" },
+    });
+    expect(detectAndParse(record).stream).toBe(false);
+  });
+
   it("uses non-stream parseResponse when stream=false", () => {
     const record = makeRecord({
       request: {

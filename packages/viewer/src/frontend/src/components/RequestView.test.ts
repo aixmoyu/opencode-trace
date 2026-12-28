@@ -10,6 +10,18 @@ const fullRecord = {
 };
 
 describe("RequestView", () => {
+  it("explains damaged input while keeping headers visible", () => {
+    const wrapper = mount(RequestView, {
+      props: {
+        record: { request: { headers: { "content-encoding": "gzip" }, body: "\x1f\ufffd\x08" } },
+        inputWarning: "Input unavailable",
+      },
+    });
+    expect(wrapper.text()).toContain("Input unavailable");
+    expect(wrapper.text()).toContain("content-encoding");
+    expect(wrapper.text()).not.toContain("\ufffd");
+  });
+
   it("renders the request headers section", () => {
     const wrapper = mount(RequestView, { props: { record: fullRecord } });
     expect(wrapper.html()).toContain("REQUEST HEADERS");
