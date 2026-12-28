@@ -114,7 +114,7 @@ export async function exportSessionZip(
       resolve(Buffer.concat(chunks));
     });
 
-    for (const { id, traceDir } of members) {
+    for (const { id, traceDir, missingChildren } of members) {
       const dir = join(traceDir, id);
       const files = readdirSync(dir, { withFileTypes: true });
       if (
@@ -130,9 +130,15 @@ export async function exportSessionZip(
         if (transient(file.name)) continue;
         if (!file.isFile())
           throw new Error("Unsupported session entry " + id + "/" + file.name);
-        archive.file(join(dir, file.name), {
-          name: "sessions/" + id + "/" + file.name,
-        });
+        const name = "sessions/" + id + "/" + file.name;
+        if (file.name === "metadata.json" && missingChildren) {
+          // Repair only the archive copy so it can be imported immediately.
+          const meta: ArchiveMetadata = JSON.parse(readFileSync(join(dir, file.name), "utf8"));
+          meta.subSessions = meta.subSessions?.filter(child => !missingChildren.includes(child));
+          archive.append(JSON.stringify(meta, null, 2), { name });
+        } else {
+          archive.file(join(dir, file.name), { name });
+        }
       }
     }
 

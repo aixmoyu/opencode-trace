@@ -38,6 +38,7 @@ vi.mock("@opencode-trace/core", async (importOriginal) => {
       deleteSession: vi.fn().mockResolvedValue(undefined),
     },
     parse: {
+      totalInputTokens: original.parse.totalInputTokens,
       detectAndParse: vi.fn().mockReturnValue({
         provider: "openai-chat",
         model: "gpt-4",
@@ -1204,6 +1205,10 @@ describe("createViewer (real integration)", () => {
     });
   });
 
+  function confirmation(id: string) {
+    return { id, ids: [id], traceDir: testDir, revisions: ["a".repeat(64)] };
+  }
+
   describe("POST /api/sessions/:sessionId/delete", () => {
     it("deletes the session and returns success", async () => {
       vi.mocked(store.readSessionMetadata).mockReturnValue({
@@ -1218,6 +1223,7 @@ describe("createViewer (real integration)", () => {
       const response = await instance.app!.inject({
         method: "POST",
         url: "/api/sessions/abc/delete",
+        payload: { plans: [confirmation("abc")] },
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ success: true, sessionId: "abc" });
@@ -1269,7 +1275,7 @@ describe("createViewer (real integration)", () => {
       const response = await instance.app!.inject({
         method: "POST",
         url: "/api/sessions/batch-delete",
-        payload: { sessionIds: ["exists", "missing"] },
+        payload: { sessionIds: ["exists", "missing"], plans: ["exists", "missing"].map(confirmation) },
       });
       expect(response.statusCode).toBe(200);
       const data = response.json();

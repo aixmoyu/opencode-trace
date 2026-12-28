@@ -28,6 +28,7 @@ export interface SessionTimeline {
 export interface TokenUsage {
   inputMissTokens: number;
   inputHitTokens: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
   totalTokens: number;
   cacheHitRate: number;

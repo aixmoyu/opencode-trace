@@ -52,7 +52,7 @@ export function quarantinePending(
       mkdirSync(destination);
       const moved: string[] = [];
       try {
-        // The marker is last, so no sequence can be reused mid-move.
+        // Markers are last, so no sequence can be reused mid-move.
         for (const file of pending.files) {
           safeRenameSync(join(dir, file), join(destination, file));
           moved.push(file);

@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as childProcess from "node:child_process";
+import { join } from "node:path";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -46,8 +47,8 @@ describe("cmdViewer", () => {
     await cmdViewer(["--port", "3000"]);
 
     expect(mockSpawn).toHaveBeenCalledWith(
-      "node",
-      [expect.stringMatching(/viewer[\/\\]cli\.js$/), "--port", "3000"],
+      process.execPath,
+      [expect.stringContaining(join("viewer", "dist", "cli.js")), "--port", "3000"],
       { stdio: "inherit" },
     );
     expect(exitSpy).toHaveBeenCalledWith(0);

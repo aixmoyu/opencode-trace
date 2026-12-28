@@ -164,6 +164,7 @@ export function buildSessionMetadata(
 ): SessionMetadata {
   let inputMissTokens = 0;
   let inputHitTokens = 0;
+  let cacheWriteTokens = 0;
   let outputTokens = 0;
 
   const ttftValues: number[] = [];
@@ -180,6 +181,7 @@ export function buildSessionMetadata(
     if (usage) {
       inputMissTokens += usage.inputMissTokens ?? 0;
       inputHitTokens += usage.inputHitTokens ?? 0;
+      cacheWriteTokens += usage.cacheWriteTokens ?? 0;
       outputTokens += usage.outputTokens ?? 0;
     }
 
@@ -218,8 +220,8 @@ export function buildSessionMetadata(
     }
   }
 
-  const totalTokens = inputMissTokens + inputHitTokens + outputTokens;
-  const totalInput = inputMissTokens + inputHitTokens;
+  const totalInput = inputMissTokens + inputHitTokens + cacheWriteTokens;
+  const totalTokens = totalInput + outputTokens;
   const cacheHitRate = totalInput > 0 ? inputHitTokens / totalInput : 0;
 
   let latencyStats: LatencyStats | null = null;
@@ -253,6 +255,7 @@ export function buildSessionMetadata(
     tokenUsage: {
       inputMissTokens,
       inputHitTokens,
+      ...(cacheWriteTokens ? { cacheWriteTokens } : {}),
       outputTokens,
       totalTokens,
       cacheHitRate,

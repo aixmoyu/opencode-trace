@@ -58,7 +58,7 @@ export function runTraceCommand(
     const scope = flags.get(tokens[i]);
     if (scope) scopes.add(scope);
     else if (tokens[i] === "-d" || tokens[i] === "--dir") {
-      const value = tokens[++i];
+      const value = tokens[++i]?.toLowerCase();
       if (!enabled || dir || (value !== "global" && value !== "local")) {
         return "Invalid storage option. Use /trace on -g or -s with -d global|local.";
       }
@@ -91,8 +91,7 @@ export function runTraceCommand(
       } else {
         const target =
           scope === "global" ? state : instance.getLocalConfigManager()!;
-        if (scope === "global" && dir) target.setStoragePreference(dir);
-        target.setGlobalState("global_trace_enabled", String(enabled));
+        target.setTraceEnabled(enabled, scope === "global" ? dir : undefined);
       }
       done.push(scope);
     } catch {

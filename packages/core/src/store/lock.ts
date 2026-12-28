@@ -10,7 +10,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { safeRenameSync } from "../platform.js";
+import { retryCleanup, safeRenameSync } from "../platform.js";
+import { logger } from "../logger.js";
 
 export function ownerExited(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -25,17 +26,17 @@ export function ownerExited(pid: number): boolean {
 
 // Publish a nonempty directory in one rename. A second rename cannot replace
 // it. Each holder only removes its own unique file, even during crash recovery.
-function unlock(path: string, owner: string) {
+async function unlock(path: string, owner: string) {
   try {
-    unlinkSync(join(path, owner));
-    rmdirSync(path);
+    await retryCleanup(() => unlinkSync(join(path, owner)));
+    await retryCleanup(() => rmdirSync(path));
   } catch (err) {
     if (
       !["ENOENT", "ENOTEMPTY", "EEXIST"].includes(
         (err as NodeJS.ErrnoException).code ?? "",
       )
     )
-      throw err;
+      logger.warn("Failed to release trace storage lock", { path, error: String(err) });
   }
 }
 
@@ -61,12 +62,12 @@ async function lock(root: string) {
       }
       try {
         const [holder] = readdirSync(path);
-        if (!holder) rmdirSync(path);
+        if (!holder) await retryCleanup(() => rmdirSync(path));
         else if (
           /^\d+-[0-9a-f-]{36}$/.test(holder) &&
           ownerExited(Number(holder.split("-")[0]))
         )
-          unlock(path, holder);
+          await unlock(path, holder);
       } catch (err) {
         if (
           !["ENOENT", "ENOTEMPTY", "EEXIST"].includes(
@@ -82,7 +83,7 @@ async function lock(root: string) {
       await delay(2 + Math.random() * 5);
     }
   } catch (error) {
-    unlock(tmp, owner);
+    await unlock(tmp, owner);
     throw error;
   }
 }
@@ -96,19 +97,11 @@ export async function withStorageLocks<T>(
   const roots = new Set(
     dirs.filter((dir) => existsSync(dir)).map((dir) => realpathSync(dir)),
   );
-  const release: (() => void)[] = [];
+  const release: (() => Promise<void>)[] = [];
   try {
     for (const root of [...roots].sort()) release.push(await lock(root));
     return await operation();
   } finally {
-    let failure: unknown;
-    for (const free of release.reverse()) {
-      try {
-        free();
-      } catch (err) {
-        failure ??= err;
-      }
-    }
-    if (failure) throw failure;
+    for (const free of release.reverse()) await free();
   }
 }

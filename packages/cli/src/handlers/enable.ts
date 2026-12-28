@@ -15,7 +15,7 @@ export async function cmdSetEnabled(
   const hasLocal = flags.local === true;
   const hasSession = flags.session === true;
   const anyScope = hasGlobal || hasLocal || hasSession;
-  const dir = typeof flags.dir === "string" ? flags.dir : "global";
+  const dir = flags.dir === "local" ? "local" : "global";
 
   if (!enable && flags.dir) {
     console.error("Error: Storage can only be set with enable.");
@@ -68,9 +68,8 @@ export async function cmdSetEnabled(
 
   if (hasGlobal || !anyScope) {
     await record.initStateManager(GLOBAL_TRACE_DIR);
-    if (flags.dir)
-      record.setStoragePreference(dir as "global" | "local", GLOBAL_TRACE_DIR);
-    record.setGlobalTraceEnabled(enable, GLOBAL_TRACE_DIR);
+    if (flags.dir) record.setGlobalTraceEnabled(enable, GLOBAL_TRACE_DIR, dir);
+    else record.setGlobalTraceEnabled(enable, GLOBAL_TRACE_DIR);
     enabled.push("global");
   }
 
@@ -86,7 +85,7 @@ export async function cmdSetEnabled(
     if (flags.dir) {
       record.setSessionStoragePreference(
         sessionId,
-        dir as "global" | "local",
+        dir,
         GLOBAL_TRACE_DIR,
       );
     }

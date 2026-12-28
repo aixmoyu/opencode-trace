@@ -618,7 +618,8 @@ describe("anthropicParser", () => {
       });
 
       expect(result.usage).toEqual({
-        inputMissTokens: 110,
+        inputMissTokens: 100,
+        cacheWriteTokens: 10,
         inputHitTokens: 30,
         outputTokens: 50,
       });

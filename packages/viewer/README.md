@@ -35,7 +35,7 @@ opencode-trace-viewer -d /path/to/traces
 opencode-trace-viewer -p 4000 -n
 ```
 
-After starting, browser automatically opens (default http://localhost:3210).
+The Viewer opens http://localhost:3210 by default. Without an API key it only listens on the local machine. Setting an API key allows connections on all IPv4 interfaces.
 
 ### Options
 
@@ -51,6 +51,8 @@ When a key is configured, enter it on the sign-in page. The Viewer uses an HttpO
 ZIP imports accept up to 64 MiB compressed and 512 MiB expanded. **Rename All** assigns fresh IDs to conflicting sessions and updates links within the imported tree. **Skip All** leaves existing sessions untouched. Check the list of session IDs in the deletion dialog before confirming. If existing parent and child metadata conflict, the Viewer stops deletion.
 
 Deletion previews create a local `.generation` identifier in each session directory. ZIP files exclude it. If a session is recreated or its records change after preview, open a new preview before confirming.
+
+API clients must first POST `{"sessionIds":["id"]}` to `/api/sessions/deletion-plan`. After confirmation, send the returned `plans` array in the JSON body of `POST /api/sessions/:sessionId/delete` or alongside `sessionIds` for `POST /api/sessions/batch-delete`.
 
 If an export or deletion preview reports an unfinished recording, review the listed files. For an old reservation without a process ID, stop all recorders for the session first. **Quarantine and retry** moves the files into `.recovered-*/<session-id>/` in the same trace root. The Viewer retries the export or opens a fresh deletion preview. Deletion still requires a separate confirmation. The preserved files can contain sensitive data and remain on disk after session deletion.
 

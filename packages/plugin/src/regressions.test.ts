@@ -145,6 +145,17 @@ describe("recording across host instances", () => {
     expect(files(localDir)).toHaveLength(2);
   });
 
+  test("repairs a paused global scope with a mixed-case storage option", async () => {
+    const instance = await start();
+    const config = join(globalDir, "config.json");
+    writeFileSync(config, "{");
+    expect(runTraceCommand(instance, id, "on -d Local")).toContain("Trace enabled");
+    expect(JSON.parse(readFileSync(config, "utf8"))).toMatchObject({
+      global_trace_enabled: true, storage_preference: "local",
+    });
+    expect(runTraceCommand(instance, id, "on -s -d GLOBAL")).toContain("storage: global");
+  });
+
   test("validates all options before changing state and reports partial failure without paths", async () => {
     const instance = await start();
     const run = (text: string) => runTraceCommand(instance, id, text);

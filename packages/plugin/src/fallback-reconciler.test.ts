@@ -55,8 +55,38 @@ describe("FallbackReconciler", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await reconciler.stop();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test.each([false, true])("resumes after source cleanup failed without duplicating a record (collision=%s)", async (collision) => {
+    const dir = join(tempDir, "retry");
+    await fs.mkdir(dir);
+    if (collision) await fs.writeFile(join(dir, "1.json"), '{"id":1,"purpose":"original"}');
+    await writeFallbackFile(tempDir, "retry", 1);
+    const unlink = vi.spyOn(fs, "unlink").mockRejectedValue(
+      Object.assign(new Error("locked"), { code: "EPERM" }),
+    );
+    expect((await reconciler.reconcile()).failed).toBe(1);
+    expect(unlink).toHaveBeenCalledTimes(4);
+    unlink.mockRestore();
+
+    const target = collision ? 2 : 1;
+    const path = join(dir, target + ".json");
+    const first = await fs.stat(path);
+    const restarted = new FallbackReconciler(tempDir);
+    expect((await restarted.reconcile()).recovered).toBe(1);
+    await restarted.stop();
+    expect((await fs.stat(path)).mtimeMs).toBe(first.mtimeMs);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ id: target, purpose: "fallback" });
+    if (collision) expect(readFileSync(join(dir, "1.json"), "utf8")).toContain("original");
+    await vi.waitFor(() => {
+      expect(readdirSync(dir).filter(name => /^\d+\.json$/.test(name)).sort())
+        .toEqual(collision ? ["1.json", "2.json"] : ["1.json"]);
+      expect(readdirSync(join(tempDir, "fallback"))).toEqual([]);
+    }, { timeout: 5000 });
+    expect(JSON.parse(readFileSync(join(dir, "timeline.ndjson"), "utf8")).seq).toBe(target);
   });
 
   test("reconcile moves a single fallback file to its session directory", async () => {

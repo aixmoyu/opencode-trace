@@ -164,13 +164,15 @@ export class ConfigManager {
   }
 
   setGlobalState(key: string, value: string | null): void {
+    if (key === "global_trace_enabled") {
+      this.setTraceEnabled(value === "true");
+      return;
+    }
     const config = this.readConfig();
-    if (this.configIssue && key !== "global_trace_enabled") {
+    if (this.configIssue) {
       throw new Error(this.configIssue);
     }
-    if (key === "global_trace_enabled") {
-      config.global_trace_enabled = value === "true";
-    } else if (key === "storage_preference") {
+    if (key === "storage_preference") {
       config.storage_preference = normalizeStoragePreference(value);
     } else if (key === "plugin_enabled") {
       config.plugin_enabled = value !== "false";
@@ -179,6 +181,15 @@ export class ConfigManager {
     } else {
       (config as unknown as Record<string, unknown>)[key] = value;
     }
+    this.writeConfig(config);
+  }
+
+  // An explicit on/off command may repair a paused scope. Apply its storage
+  // preference in the same write so the recorder never sees the wrong root.
+  setTraceEnabled(enabled: boolean, storage?: "global" | "local"): void {
+    const config = this.readConfig();
+    config.global_trace_enabled = enabled;
+    if (storage) config.storage_preference = storage;
     this.writeConfig(config);
   }
 

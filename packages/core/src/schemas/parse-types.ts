@@ -59,6 +59,7 @@ export const EntrySchema = z.object({
 export const UsageSchema = z.object({
   inputMissTokens: z.number().nullable(),
   inputHitTokens: z.number().nullable(),
+  cacheWriteTokens: z.number().optional(),
   outputTokens: z.number().nullable(),
 });
 

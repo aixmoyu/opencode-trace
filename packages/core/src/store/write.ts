@@ -132,6 +132,8 @@ function deleteConfirmed(sessionId: string, options?: DeletionOptions) {
   const expected = options?.expectedIds;
   const dirs = options?.expectedDirs;
   const revisions = options?.expectedRevisions;
+  const roots = treeRoots(options);
+  const confirmedRoot = options?.traceDir ?? roots[0];
   // A legacy single-directory confirmation cannot authorize a cross-directory delete.
   if (
     (revisions &&
@@ -145,12 +147,11 @@ function deleteConfirmed(sessionId: string, options?: DeletionOptions) {
       (expected.length !== members.length ||
         members.some(({ id }, i) => expected[i] !== id))) ||
     members.some(
-      ({ traceDir }, i) => traceDir !== (dirs?.[i] ?? resolveDir(options)),
+      ({ traceDir }, i) => traceDir !== (dirs?.[i] ?? confirmedRoot),
     )
   ) {
     throw new Error("Session tree changed. Review the deletion again.");
   }
-  const roots = treeRoots(options);
   if (parent) {
     if (parent.split || (parent.meta && parent.meta.sessionId !== parent.id)) {
       throw new Error("Conflicting session metadata for " + parent.id);
@@ -164,11 +165,11 @@ function deleteConfirmed(sessionId: string, options?: DeletionOptions) {
       );
     }
   }
-  for (const { id, traceDir } of members) {
-    const removed = children.get(id);
-    if (!removed) continue;
+  for (const { id, traceDir, missingChildren } of members) {
+    const removed = new Set([...(children.get(id) ?? []), ...(missingChildren ?? [])]);
+    if (!removed.size) continue;
     for (const root of roots) {
-      if (root !== traceDir) pruneLinks(root, id, new Set(removed), true);
+      if (root !== traceDir) pruneLinks(root, id, removed, true);
     }
   }
   for (const { id, traceDir, backups } of members.reverse()) {

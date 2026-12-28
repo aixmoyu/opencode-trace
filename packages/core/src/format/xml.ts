@@ -52,6 +52,8 @@ function conversationBodyToXML(
     lines.push(
       `${baseIndent}  <inputHitTokens>${conv.usage.inputHitTokens ?? 0}</inputHitTokens>`,
     );
+    if (conv.usage.cacheWriteTokens != null)
+      lines.push(`${baseIndent}  <cacheWriteTokens>${conv.usage.cacheWriteTokens}</cacheWriteTokens>`);
     lines.push(
       `${baseIndent}  <outputTokens>${conv.usage.outputTokens ?? 0}</outputTokens>`,
     );

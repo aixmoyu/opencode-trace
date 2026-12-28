@@ -1,6 +1,6 @@
 import { recoveryPlan } from "./recovery.js";
 import { GENERATION, deletionRevision } from "./revision.js";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { withStorageLocks } from "./lock.js";
 import { join, resolve } from "node:path";
 import {
@@ -25,6 +25,7 @@ export interface SessionMember {
   id: string;
   traceDir: string;
   backups: string[];
+  missingChildren?: string[];
 }
 
 function conflict(message: string): never {
@@ -62,6 +63,7 @@ export function resolveSessionTree(
     Omit<SessionMember, "backups"> & {
       meta: SessionMetadataFile | null;
       split: boolean;
+      recorded: boolean;
     }
   >();
 
@@ -84,7 +86,8 @@ export function resolveSessionTree(
       if (owner === "global") continue;
       const meta = readSessionMetadata(id, traceDir);
       if (sessions.has(id) && !owner && !meta) continue;
-      sessions.set(id, { id, traceDir, meta, split: owner === "split" });
+      const recorded = files.some((f) => /^\d+\.json$/.test(f));
+      sessions.set(id, { id, traceDir, meta, split: owner === "split", recorded });
     }
   }
 
@@ -98,8 +101,15 @@ export function resolveSessionTree(
   if (!sessions.has(sessionId)) throw new Error("Session not found");
   const members: SessionMember[] = [];
   const seen = new Set<string>();
-  // Older deletions could leave just a metadata file pointing to vanished
-  // children. Never relax validation for a recording or a configured session.
+  // Older deletions left the child's ID in its parent's metadata. An empty
+  // directory, symlink or backup still counts as evidence of a child.
+  function absent(child: string) {
+    return isSessionId(child) && !sessions.has(child) && dirs.every(
+      (base) => !lstatSync(join(base, child), { throwIfNoEntry: false }) &&
+        !fallbackFiles(base, child).length,
+    );
+  }
+
   function strandedLinks(id: string, root: string, listed: string[]) {
     const dir = join(root, id);
     if (
@@ -116,20 +126,11 @@ export function resolveSessionTree(
       )
     )
       return false;
-    return listed.every(
-      (child) =>
-        isSessionId(child) &&
-        !sessions.has(child) &&
-        dirs.every(
-          (base) =>
-            !existsSync(join(base, child)) &&
-            !fallbackFiles(base, child).length,
-        ),
-    );
+    return listed.every(absent);
   }
 
   function visit(id: string) {
-    const { traceDir, meta, split } = sessions.get(id)!;
+    const { traceDir, meta, split, recorded } = sessions.get(id)!;
     if (split)
       conflict(
         "Records for " +
@@ -147,7 +148,6 @@ export function resolveSessionTree(
     for (const root of dirs) {
       const pending = inspectPending(root, id, undefined, mode !== "inspect");
       if (!pending) continue;
-      const label = id + " request #" + pending.seq;
       if (pending.state === "recoverable") {
         const reason =
           pending.reason === "exited"
@@ -157,8 +157,8 @@ export function resolveSessionTree(
           new Error(
             reason +
               " for " +
-              label +
-              ". Review and quarantine it in the Viewer before retrying.",
+              id + " request #" + pending.sequences.join(", #") +
+              ". Review and quarantine the files in the Viewer before retrying.",
           ),
           {
             statusCode: 409,
@@ -166,6 +166,7 @@ export function resolveSessionTree(
           },
         );
       }
+      const label = id + " request #" + pending.seq;
       if (pending.state === "backup")
         conflict(
           "Unrecovered fallback for " +
@@ -188,7 +189,8 @@ export function resolveSessionTree(
     if (dirs.some((dir) => dir !== traceDir && fallbackFiles(dir, id).length)) {
       conflict("Unrecovered fallback records in another directory for " + id);
     }
-    members.push({ id, traceDir, backups });
+    const member: SessionMember = { id, traceDir, backups };
+    members.push(member);
     const listed = meta?.subSessions ?? [];
     if (
       mode === "delete" &&
@@ -198,6 +200,10 @@ export function resolveSessionTree(
     )
       return;
     for (const child of listed) {
+      if (recorded && mode !== "inspect" && absent(child)) {
+        (member.missingChildren ??= []).push(child);
+        continue;
+      }
       if (!sessions.has(child))
         conflict("Missing child session " + child + " of " + id);
       if (sessions.get(child)?.meta?.parentID !== id)

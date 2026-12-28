@@ -1,7 +1,7 @@
 import { matchToolExecutions, otlpId as id, toolSpan, type ToolExecution } from "./tool-execution.js";
 import type { TraceRecord } from "../types.js";
 import type { Block, Entry } from "../model/types.js";
-import { detectAndParse } from "../parse/index.js";
+import { detectAndParse, totalInputTokens } from "../parse/index.js";
 import { parseSSE } from "../transform/sse.js";
 
 function jsonOrText(value: string): unknown {
@@ -12,9 +12,36 @@ function jsonOrText(value: string): unknown {
   }
 }
 
-// OpenTelemetry GenAI message parts, shared by the inspector and OTLP export.
-// https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-input-messages.json
-function part(block: Block) {
+// A compatible endpoint may serve another provider's models. Only identify
+// known hosts, never infer the provider from the wire protocol or model.
+const providers = new Map([
+  ["api.openai.com", "openai"],
+  ["api.anthropic.com", "anthropic"],
+  ["api.deepseek.com", "deepseek"],
+  ["api.groq.com", "groq"],
+  ["api.mistral.ai", "mistral"],
+  ["api.x.ai", "x_ai"],
+  ["openrouter.ai", "openrouter"],
+]);
+
+function imageUrl(source: string) {
+  const match = /^data:([^;]+);base64,/.exec(source);
+  if (match)
+    return {
+      type: "blob",
+      modality: "image",
+      mime_type: match[1],
+      content: source.slice(match[0].length),
+    } as const;
+  return { type: "uri", modality: "image", uri: source } as const;
+}
+
+function otherPart(content: unknown, original: string) {
+  return { type: "_OTHER", type_original: original, content } as const;
+}
+
+// https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/README.md#undocumented-types
+function part(block: Block, provider: string) {
   switch (block.type) {
     case "text":
       return { type: "text", content: block.text } as const;
@@ -31,29 +58,42 @@ function part(block: Block) {
       return { type: "tool_call_response", id: block.toolCallId, response: block.content } as const;
     case "image": {
       const source = block.source;
-      if (typeof source === "string") {
-        const match = /^data:([^;]+);base64,/.exec(source);
-        if (match)
+      if (typeof source === "string") return imageUrl(source);
+      if (source && typeof source === "object") {
+        if ("url" in source && typeof source.url === "string")
+          return imageUrl(source.url);
+        if ("data" in source && typeof source.data === "string")
           return {
             type: "blob",
             modality: "image",
-            mime_type: match[1],
-            content: source.slice(match[0].length),
+            content: source.data,
+            mime_type: "media_type" in source && typeof source.media_type === "string"
+              ? source.media_type : undefined,
           } as const;
-        return { type: "uri", modality: "image", uri: source } as const;
       }
-      if (source && typeof source === "object" && "data" in source) {
-        return {
-          type: "blob",
-          modality: "image",
-          content: source.data,
-          mime_type: "media_type" in source ? source.media_type : undefined,
-        } as const;
-      }
-      return { type: "image", content: source } as const;
+      return otherPart(source, "image");
     }
-    case "other":
-      return { type: "other", content: block.raw } as const;
+    case "other": {
+      // The OpenAI parsers wrap media and normalize some server tool names.
+      const raw = block.raw as { type?: unknown; source?: unknown; data?: unknown } | null;
+      const type = raw?.type;
+      if (provider === "openai-chat" && type === "audio")
+        return otherPart(raw?.data, "input_audio");
+      if (provider === "openai-responses") {
+        if (type === "image" || type === "file") {
+          const source = raw?.source as { image_url?: unknown; file_id?: unknown } | undefined;
+          if (type === "image" && typeof source?.image_url === "string")
+            return imageUrl(source.image_url);
+          if (type === "image" && typeof source?.file_id === "string")
+            return { type: "file", modality: "image", file_id: source.file_id } as const;
+          return otherPart(source, "input_" + type);
+        }
+        if (type === "web_search" || type === "file_search")
+          return otherPart(raw, type + "_call");
+        if (type === "computer_use") return otherPart(raw, "computer_call");
+      }
+      return otherPart(raw, typeof type === "string" && type ? type : "Object");
+    }
     case "td":
       return {
         type: "function",
@@ -64,9 +104,9 @@ function part(block: Block) {
   }
 }
 
-function message(entry: Entry) {
+function message(entry: Entry, provider: string) {
   const role = entry.blocks.every((b) => b.type === "tr") ? "tool" : entry.role;
-  return { role: role ?? "user", parts: entry.blocks.map(part) };
+  return { role: role ?? "user", parts: entry.blocks.map(block => part(block, provider)) };
 }
 
 function finishReason(body: unknown): string | undefined {
@@ -103,38 +143,31 @@ export function genAiAttributes(
   sessionId?: string,
 ) {
   const boundary = parsed.inputMessageCount ?? parsed.msgs.length;
-  const input = parsed.msgs.slice(0, boundary).map(message);
+  const input = parsed.msgs.slice(0, boundary).map(entry => message(entry, parsed.provider));
+  const toPart = (block: Block) => part(block, parsed.provider);
   // Responses API may split one generation into multiple output items.
-  const parts = parsed.msgs.slice(boundary).flatMap((entry) => entry.blocks.map(part));
+  const parts = parsed.msgs.slice(boundary).flatMap((entry) => entry.blocks.map(toPart));
   const reason = finishReason(record.response?.body);
   const { usage } = parsed;
   const model = (record.request.body as { model?: unknown } | null)?.model;
   const url = URL.canParse(record.request.url) ? new URL(record.request.url) : undefined;
-  const provider =
-    url?.hostname === "api.deepseek.com"
-      ? "deepseek"
-      : parsed.provider.startsWith("openai-")
-        ? "openai"
-        : parsed.provider;
   return {
     "gen_ai.operation.name": "chat",
     "gen_ai.conversation.id": sessionId,
-    "gen_ai.provider.name": provider,
+    "gen_ai.provider.name": url && providers.get(url.hostname),
     "gen_ai.request.model": typeof model === "string" ? model : (parsed.model ?? undefined),
     "gen_ai.response.model": record.response ? (parsed.model ?? undefined) : undefined,
     "gen_ai.request.stream": parsed.stream,
-    "gen_ai.system_instructions": parsed.sys?.blocks.map(part),
-    "gen_ai.tool.definitions": parsed.tool?.blocks.map(part),
+    "gen_ai.system_instructions": parsed.sys?.blocks.map(toPart),
+    "gen_ai.tool.definitions": parsed.tool?.blocks.map(toPart),
     "gen_ai.input.messages": input,
     "gen_ai.output.messages": parts.length
       ? [{ role: "assistant", parts, finish_reason: reason ?? "unknown" }]
       : [],
     "gen_ai.response.finish_reasons": reason ? [reason] : undefined,
-    "gen_ai.usage.input_tokens":
-      usage && (usage.inputMissTokens != null || usage.inputHitTokens != null)
-        ? (usage.inputMissTokens ?? 0) + (usage.inputHitTokens ?? 0)
-        : undefined,
+    "gen_ai.usage.input_tokens": totalInputTokens(usage),
     "gen_ai.usage.cache_read.input_tokens": usage?.inputHitTokens ?? undefined,
+    "gen_ai.usage.cache_write.input_tokens": usage?.cacheWriteTokens,
     "gen_ai.usage.output_tokens": usage?.outputTokens ?? undefined,
     "server.address": url?.hostname,
     "http.request.method": record.request.method,

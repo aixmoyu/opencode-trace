@@ -186,6 +186,19 @@ describe("Viewer regression scenarios", () => {
     expect(result.statusCode).toBe(200);
   }
 
+  it("requires a complete deletion plan before removing any selected session", async () => {
+    metadata("a", {});
+    metadata("b", {});
+    viewer = await createViewer({ traceDir, noListen: true });
+    const plan = (await post("deletion-plan", { sessionIds: ["a"] })).json();
+    expect((await viewer.app!.inject({ method: "POST", url: "/api/sessions/a/delete" })).statusCode).toBe(400);
+    expect((await post("a/delete", {})).statusCode).toBe(400);
+    expect((await post("b/delete", plan)).statusCode).toBe(400);
+    expect((await post("batch-delete", { sessionIds: ["a", "b"], ...plan })).statusCode).toBe(400);
+    expect((await post("a/delete", { plans: [{ ...plan.plans[0], revisions: [] }] })).statusCode).toBe(400);
+    for (const id of ["a", "b"]) expect(existsSync(join(traceDir, id))).toBe(true);
+  });
+
   it("refuses an old plan after deletion and recreation, even for identical bytes and names", async () => {
     const id = "reused";
     const write = () => {
@@ -210,7 +223,7 @@ describe("Viewer regression scenarios", () => {
     expect(batch.json().deleted).toEqual([]);
     expect(batch.json().errors[0].error).toMatch(/tree changed/);
     delete old.plans[0].revisions;
-    expect((await post(id + "/delete", old)).statusCode).toBe(409);
+    expect((await post(id + "/delete", old)).statusCode).toBe(400);
     expect(readFileSync(join(traceDir, id, "1.json"), "utf8")).toBe(request());
     expect((await post(id + "/delete", next)).statusCode).toBe(200);
   });
@@ -301,6 +314,31 @@ describe("Viewer regression scenarios", () => {
     },
   );
 
+  it("confirms all abandoned files together and rechecks each owner before quarantine", async () => {
+    metadata("multi", {});
+    const dir = join(traceDir, "multi");
+    writeFileSync(join(dir, "1.pending"), "");
+    writeFileSync(join(dir, "2.pending"), "2147483647");
+    writeFileSync(join(dir, "2.json.tmp"), "partial");
+    viewer = await createViewer({ traceDir, noListen: true });
+    const preview = async () => (await post("multi/export")).json().recovery;
+    const plan = await preview();
+    expect(plan.reason).toBe("unknown");
+    expect(plan.files).toEqual(["2.json.tmp", "1.pending", "2.pending"]);
+    writeFileSync(join(dir, "2.pending"), String(process.pid));
+    expect(await preview()).toBeUndefined();
+    expect((await post("multi/quarantine", plan)).statusCode).toBe(409);
+    expect(existsSync(join(dir, "1.pending"))).toBe(true);
+    writeFileSync(join(dir, "2.pending"), "2147483647");
+    const done = await post("multi/quarantine", await preview());
+    expect(done.statusCode).toBe(200);
+    for (const name of plan.files) {
+      expect(existsSync(join(done.json().destination, name))).toBe(true);
+      expect(existsSync(join(dir, name))).toBe(false);
+    }
+    expect((await post("multi/export")).statusCode).toBe(200);
+  });
+
   it("reclaims only an exited recorder's abandoned reservation and keeps the original sequence numbers", async () => {
     metadata("interrupted", {});
     const dir = join(traceDir, "interrupted");
@@ -364,7 +402,7 @@ describe("Viewer regression scenarios", () => {
       writeFileSync(marker, owner);
       viewer = await createViewer({ traceDir, noListen: true });
       expect((await post("unknown/export")).statusCode).toBe(409);
-      expect((await post("unknown/delete")).statusCode).toBe(409);
+      expect((await post("deletion-plan", { sessionIds: ["unknown"] })).statusCode).toBe(409);
       expect(readFileSync(marker, "utf8")).toBe(owner);
     },
   );
@@ -462,6 +500,44 @@ describe("Viewer regression scenarios", () => {
     expect((await post("stub/export")).statusCode).toBe(409);
     await confirmDeletion("stub");
     expect(existsSync(join(traceDir, "stub"))).toBe(false);
+  });
+
+  it("exports and deletes a recorded legacy parent without a long-deleted child", async () => {
+    metadata("parent", { subSessions: ["gone", "live"], custom: 42 });
+    metadata("live", { parentID: "parent" });
+    writeFileSync(join(traceDir, "parent", "1.json"), request());
+    viewer = await createViewer({ traceDir, noListen: true });
+    expect(() => store.sessionMembers("parent", { traceDir })).toThrow("Missing child");
+    const result = await post("parent/export");
+    expect(result.statusCode).toBe(200);
+    const path = join(traceDir, "parent", "metadata.json");
+    expect(JSON.parse(readFileSync(path, "utf8")).subSessions).toEqual(["gone", "live"]);
+    await confirmDeletion("parent");
+    expect(existsSync(path)).toBe(false);
+    expect((await upload(result.rawPayload)).json().status).toBe("success");
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
+      subSessions: ["live"], custom: 42,
+    });
+    await store.deleteSession("parent", { globalDir: traceDir });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.each(["empty", "fallback", "conflicting"])("blocks cleanup if the other root has %s child data", async (kind) => {
+    const localDir = join(traceDir, ".project");
+    metadata("parent", { subSessions: ["gone"] });
+    writeFileSync(join(traceDir, "parent", "1.json"), request());
+    viewer = await createViewer({ globalDir: traceDir, localDir, noListen: true });
+    const plan = (await post("deletion-plan", { sessionIds: ["parent"] })).json();
+    expect(plan.plans[0].ids).toEqual(["parent"]);
+    if (kind === "empty") mkdirSync(join(localDir, "gone"), { recursive: true });
+    if (kind === "conflicting") metadata("gone", { parentID: "another" }, localDir);
+    if (kind === "fallback") {
+      mkdirSync(join(localDir, "fallback"), { recursive: true });
+      writeFileSync(join(localDir, "fallback", "gone-1-123.json"), request());
+    }
+    expect((await post("parent/delete", plan)).statusCode).toBe(409);
+    expect((await post("parent/export")).statusCode).toBe(409);
+    expect(existsSync(join(traceDir, "parent", "1.json"))).toBe(true);
   });
 
   function makeZip(entries: Record<string, object>) {
@@ -588,7 +664,7 @@ describe("Viewer regression scenarios", () => {
       const url = "/api/sessions/root/delete";
       if (mixed) {
         expect((await app.inject({ method: "POST", url })).statusCode).toBe(
-          409,
+          400,
         );
         const stale = {
           plans: [{ ...plan.plans[0], dirs: ids.map(() => traceDir) }],
@@ -625,7 +701,6 @@ describe("Viewer regression scenarios", () => {
     for (const url of [
       "/api/sessions/root/export",
       "/api/sessions/deletion-plan",
-      "/api/sessions/root/delete",
     ]) {
       const res = await viewer.app!.inject({
         method: "POST",
@@ -854,7 +929,7 @@ describe("Viewer regression scenarios", () => {
     viewer = await createViewer({ traceDir, noListen: true });
     const app = viewer.app!;
     expect(
-      (await app.inject({ method: "POST", url: "/api/sessions/copy/delete" }))
+      (await post("deletion-plan", { sessionIds: ["copy"] }))
         .statusCode,
     ).toBe(409);
     const plan = await app.inject({
@@ -874,7 +949,7 @@ describe("Viewer regression scenarios", () => {
     ).toBe(409);
     metadata("new_child", { sessionId: "child", parentID: "parent" });
     expect(
-      (await app.inject({ method: "POST", url: "/api/sessions/parent/delete" }))
+      (await post("parent/delete", plan.json()))
         .statusCode,
     ).toBe(409);
     for (const id of ["parent", "copy", "child", "new_child"])
@@ -1083,7 +1158,7 @@ describe("Viewer regression scenarios", () => {
     const before = await plan();
     expect(before.plans[0].backups).toEqual([backup]);
     expect((await post("important/export", {})).statusCode).toBe(409);
-    expect((await post("important/delete", {})).statusCode).toBe(409);
+    expect((await post("important/delete", {})).statusCode).toBe(400);
     const marker = join(traceDir, "important", "3.pending");
     writeFileSync(marker, String(process.pid));
     expect((await post("important/delete", before)).statusCode).toBe(409);

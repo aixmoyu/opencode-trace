@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { exportOtlp, genAiAttributes } from "./genai.js";
 import { detectAndParse } from "../parse/index.js";
-import { diffConversations } from "../query/index.js";
+import { buildSessionMetadata, diffConversations } from "../query/index.js";
 import type { TraceRecord } from "../types.js";
 
 function exchange(input: unknown, output: unknown, path = "chat/completions"): TraceRecord {
@@ -22,6 +22,71 @@ function exchange(input: unknown, output: unknown, path = "chat/completions"): T
 }
 
 describe("OpenTelemetry GenAI", () => {
+  it("exports Anthropic media, undocumented parts and separate cache writes", () => {
+    const url = "https://example.com/picture.png";
+    const record = exchange(
+      { messages: [{ role: "user", content: [
+        { type: "image", source: { type: "url", url } },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "QQ==" } },
+        { type: "document", source: { type: "text", data: "doc" } },
+      ] }] },
+      {
+        content: [{ type: "redacted_thinking", data: "opaque" }],
+        usage: { input_tokens: 10, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 5 },
+      },
+      "v1/messages",
+    );
+    const parsed = detectAndParse(record);
+    const attrs = genAiAttributes(record, parsed);
+    expect(attrs["gen_ai.input.messages"][0].parts).toMatchObject([
+      { type: "uri", modality: "image", uri: url },
+      { type: "blob", modality: "image", mime_type: "image/png", content: "QQ==" },
+      { type: "_OTHER", type_original: "document", content: { type: "document" } },
+    ]);
+    expect(attrs["gen_ai.output.messages"][0].parts).toMatchObject([
+      { type: "_OTHER", type_original: "redacted_thinking" },
+    ]);
+    expect(attrs["gen_ai.usage.input_tokens"]).toBe(60);
+    expect(attrs["gen_ai.usage.cache_write.input_tokens"]).toBe(20);
+    expect(attrs["gen_ai.usage.cache_read.input_tokens"]).toBe(30);
+    expect(buildSessionMetadata("id", [{ id: 1, parsed }]).tokenUsage).toMatchObject({
+      inputMissTokens: 10, cacheWriteTokens: 20, inputHitTokens: 30, totalTokens: 65, cacheHitRate: 0.5,
+    });
+  });
+
+  it("uses wire types for OpenAI parts normalized by the parsers", () => {
+    const audio = { type: "input_audio", input_audio: { data: "QQ==", format: "wav" } };
+    const chat = genAiAttributes(exchange({ messages: [{ role: "user", content: [audio] }] }, {}));
+    expect(chat["gen_ai.input.messages"][0].parts).toEqual([
+      { type: "_OTHER", type_original: "input_audio", content: audio },
+    ]);
+    const responses = genAiAttributes(exchange(
+      { input: [{ role: "user", content: [
+        { type: "input_image", image_url: "data:image/png;base64,QQ==" },
+        { type: "input_image", file_id: "file-id" },
+      ] }] },
+      { output: [{ type: "web_search_call", status: "completed" }] },
+      "responses",
+    ));
+    expect(responses["gen_ai.input.messages"][0].parts).toEqual([
+      { type: "blob", modality: "image", mime_type: "image/png", content: "QQ==" },
+      { type: "file", modality: "image", file_id: "file-id" },
+    ]);
+    expect(responses["gen_ai.output.messages"][0].parts).toMatchObject([
+      { type: "_OTHER", type_original: "web_search_call" },
+    ]);
+  });
+
+  it.each([
+    ["api.deepseek.com", "deepseek"], ["api.openai.com", "openai"],
+    ["api.mistral.ai", "mistral"], ["api.x.ai", "x_ai"], ["api.groq.com", "groq"],
+    ["openrouter.ai", "openrouter"], ["localhost:11434", undefined],
+  ])("identifies %s independently of OpenAI compatibility", (host, provider) => {
+    const record = exchange({ messages: [] }, {});
+    record.request.url = "https://" + host + "/v1/chat/completions";
+    expect(genAiAttributes(record)["gen_ai.provider.name"]).toBe(provider);
+  });
+
   it("keeps replayed assistant messages on the input side and parses CRLF streams", () => {
     const rec = exchange(
       {

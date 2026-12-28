@@ -121,6 +121,7 @@ interface ParsedData {
   usage?: {
     inputMissTokens?: number;
     inputHitTokens?: number;
+    cacheWriteTokens?: number;
     outputTokens?: number;
   };
   sys?: { blocks: Block[] };
@@ -190,20 +191,20 @@ const execDuration = computed(() => {
   return formatDuration(diff);
 });
 
-const totalTokens = computed(() => {
+const inputTokens = computed(() => {
   const usage = parsed.value.usage;
   if (!usage) return 0;
   return (
     (usage.inputMissTokens || 0) +
     (usage.inputHitTokens || 0) +
-    (usage.outputTokens || 0)
+    (usage.cacheWriteTokens || 0)
   );
 });
 
 const hitRate = computed(() => {
   const usage = parsed.value.usage;
   if (!usage) return "0%";
-  const totalInput = (usage.inputMissTokens || 0) + (usage.inputHitTokens || 0);
+  const totalInput = inputTokens.value;
   if (totalInput === 0) return "0%";
   return `${(((usage.inputHitTokens || 0) / totalInput) * 100).toFixed(1)}%`;
 });
@@ -274,13 +275,16 @@ const metadataSections = computed(() => {
           key: "Input (hit)",
           value: formatNumber(parsed.value.usage.inputHitTokens || 0),
         },
+        ...(parsed.value.usage.cacheWriteTokens
+          ? [{ key: "Cache write", value: formatNumber(parsed.value.usage.cacheWriteTokens) }]
+          : []),
         {
           key: "Output",
           value: formatNumber(parsed.value.usage.outputTokens || 0),
         },
         {
           key: "Total",
-          value: formatNumber(totalTokens.value),
+          value: formatNumber(inputTokens.value + (parsed.value.usage.outputTokens || 0)),
           modifier: "highlight",
         },
         { key: "Hit Rate", value: hitRate.value },

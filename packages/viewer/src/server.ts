@@ -33,8 +33,7 @@ function summarizeStep({ id, parsed }: { id: number; parsed: parse.Conversation 
   while (resultStart && parsed.msgs[resultStart - 1].blocks.some(b => b.type === "tr")) resultStart--;
   const usage = parsed.usage;
   return {
-    inputTokens: usage && (usage.inputHitTokens != null || usage.inputMissTokens != null)
-      ? (usage.inputHitTokens ?? 0) + (usage.inputMissTokens ?? 0) : undefined,
+    inputTokens: parse.totalInputTokens(usage),
     outputTokens: usage?.outputTokens,
     reasoning: output.find(b => b.type === "thinking")?.thinking.slice(0, 160),
     id, model: parsed.model, provider: parsed.provider,
@@ -846,10 +845,25 @@ export async function createViewer(
   });
 
   type Confirmation = { id: string; ids: string[]; revisions: string[]; dirs?: string[]; backups?: string[]; traceDir: string };
-  function deletionOptions(traceDir: string, id: string, plans?: Confirmation[]) {
-    if (plans === undefined) return { ...bothDirsOpts, traceDir };
-    const confirmed = Array.isArray(plans) && plans.find(p => p?.id === id && p.traceDir === traceDir);
-    if (!confirmed || !Array.isArray(confirmed.ids) || !Array.isArray(confirmed.revisions)) throw new Error("Session tree changed. Review the deletion again.");
+  const missingPlan = { error: "Review the deletion plan for every selected session before deleting." };
+  function confirmations(ids: string[], plans?: Confirmation[]) {
+    if (!Array.isArray(plans)) return;
+    const confirmed = new Map<string, Confirmation>();
+    for (const plan of plans) {
+      if (!plan || !validateSessionId(plan.id) || confirmed.has(plan.id) ||
+          typeof plan.traceDir !== "string" || !Array.isArray(plan.ids) ||
+          plan.ids[0] !== plan.id || !plan.ids.every(validateSessionId) ||
+          !Array.isArray(plan.revisions) || plan.revisions.length !== plan.ids.length ||
+          !plan.revisions.every(r => typeof r === "string" && /^[a-f0-9]{64}$/.test(r)) ||
+          (plan.dirs !== undefined && (!Array.isArray(plan.dirs) || plan.dirs.length !== plan.ids.length)) ||
+          (plan.backups !== undefined && !Array.isArray(plan.backups))) return;
+      confirmed.set(plan.id, plan);
+    }
+    if (ids.every(id => confirmed.has(id))) return confirmed;
+  }
+
+  function deletionOptions(traceDir: string, confirmed: Confirmation) {
+    if (confirmed.traceDir !== traceDir) throw new Error("Session tree changed. Review the deletion again.");
     return { ...bothDirsOpts, traceDir, expectedIds: confirmed.ids, expectedRevisions: confirmed.revisions, expectedDirs: confirmed.dirs, expectedBackups: confirmed.backups };
   }
 
@@ -867,8 +881,9 @@ export async function createViewer(
           reply.code(404);
           return { error: "Session not found" };
         }
-        const plans = (req.body as { plans?: Confirmation[] })?.plans;
-        await store.deleteSession(sessionId, deletionOptions(sessionTraceDir, sessionId, plans));
+        const plan = confirmations([sessionId], (req.body as { plans?: Confirmation[] })?.plans)?.get(sessionId);
+        if (!plan) return reply.code(400).send(missingPlan);
+        await store.deleteSession(sessionId, deletionOptions(sessionTraceDir, plan));
         return { success: true, sessionId };
       } catch (e) {
         const err = e as Error;
@@ -890,13 +905,15 @@ export async function createViewer(
         return { error: "sessionIds must be a non-empty array" };
       }
       if (!body.sessionIds.every(validateSessionId)) return reply.code(400).send({ error: "Invalid session IDs" });
+      const plans = confirmations(body.sessionIds, body.plans);
+      if (!plans) return reply.code(400).send(missingPlan);
       const deleted: string[] = [];
       const errors: { sessionId: string; error: string }[] = [];
-      for (const sessionId of body.sessionIds) {
+      for (const sessionId of new Set(body.sessionIds)) {
         try {
           const sessionTraceDir = await findSessionTraceDir(sessionId);
           if (sessionTraceDir) {
-            await store.deleteSession(sessionId, deletionOptions(sessionTraceDir, sessionId, body.plans));
+            await store.deleteSession(sessionId, deletionOptions(sessionTraceDir, plans.get(sessionId)!));
             deleted.push(sessionId);
           } else {
             errors.push({ sessionId, error: "Session not found" });
@@ -1025,7 +1042,7 @@ export async function createViewer(
   if (options?.noListen) {
     addr = "http://localhost:0";
   } else {
-    await app.listen({ port, host: "0.0.0.0" });
+    await app.listen({ port, host: apiKey ? "0.0.0.0" : "127.0.0.1" });
     addr = `http://localhost:${port}`;
   }
 

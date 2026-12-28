@@ -4,6 +4,12 @@ function count(value: unknown): number {
   return typeof value === "number" && value > 0 ? value : 0;
 }
 
+export function totalInputTokens(usage: Conversation["usage"]) {
+  if (usage?.inputMissTokens == null && usage?.inputHitTokens == null && usage?.cacheWriteTokens == null)
+    return undefined;
+  return (usage.inputMissTokens ?? 0) + (usage.inputHitTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+}
+
 export function chatUsage(usage: Record<string, unknown>): Conversation["usage"] {
   const details = usage.prompt_tokens_details as { cached_tokens?: unknown } | undefined;
   const hit = count(details?.cached_tokens ?? usage.prompt_cache_hit_tokens);
@@ -21,9 +27,10 @@ export function anthropicUsage(
   usage: Record<string, unknown>,
   previous: Conversation["usage"] = null,
 ): NonNullable<Conversation["usage"]> {
-  const miss = count(usage.input_tokens) + count(usage.cache_creation_input_tokens);
+  const writes = count(usage.cache_creation_input_tokens) || previous?.cacheWriteTokens;
   return {
-    inputMissTokens: miss || previous?.inputMissTokens || null,
+    inputMissTokens: count(usage.input_tokens) || previous?.inputMissTokens || null,
+    ...(writes ? { cacheWriteTokens: writes } : {}),
     inputHitTokens: count(usage.cache_read_input_tokens) || previous?.inputHitTokens || null,
     outputTokens: count(usage.output_tokens) || previous?.outputTokens || null,
   };

@@ -40,6 +40,9 @@ export function inspectPending(
   const dir = join(root, id);
   const entries = names ?? files(dir);
   let backups: string[] | undefined;
+  const fragments: string[] = [];
+  const sequences: string[] = [];
+  let unknownOwner = false;
   for (const name of entries) {
     const match = /^(\d+)\.pending$/.exec(name);
     if (!match) continue;
@@ -59,18 +62,16 @@ export function inspectPending(
       backups ??= fallbackFiles(root, id);
       if (backups.some((f) => f.startsWith(id + "-" + seq + "-")))
         return { state: "backup", seq } as const;
-      const fragments = entries
+      const parts = entries
         .filter((f) => f.startsWith(seq + ".") && f.endsWith(".tmp"))
         .sort();
-      if (!owner || fragments.length) {
-        if (fragments.some((f) => !lstatSync(join(dir, f)).isFile()))
+      if (!owner || parts.length) {
+        if (parts.some((f) => !lstatSync(join(dir, f)).isFile()))
           return { state: "unknown", seq } as const;
-        return {
-          state: "recoverable",
-          seq,
-          reason: owner ? "exited" : "unknown",
-          files: [...fragments, name],
-        } as const;
+        fragments.push(...parts);
+        sequences.push(seq);
+        unknownOwner ||= !owner;
+        continue;
       }
       if (reclaim) unlinkSync(marker);
     } catch (error) {
@@ -80,6 +81,17 @@ export function inspectPending(
       )
         return { state: "unknown", seq } as const;
     }
+  }
+  // Confirm all abandoned files together. A live owner, malformed marker or
+  // backup above blocks the whole plan. Move markers only after all fragments.
+  if (sequences.length) {
+    sequences.sort();
+    return {
+      state: "recoverable",
+      sequences,
+      reason: unknownOwner ? "unknown" : "exited",
+      files: [...fragments.sort(), ...sequences.map(seq => seq + ".pending")],
+    } as const;
   }
 }
 

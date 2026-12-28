@@ -672,7 +672,8 @@ describe("sseAnthropicParse", () => {
     expect(result.messages).toHaveLength(1);
     expect(textOf(result.messages[0].blocks)).toBe("hi");
     expect(result.usage).toEqual({
-      inputMissTokens: 110,
+      inputMissTokens: 100,
+      cacheWriteTokens: 10,
       inputHitTokens: 50,
       outputTokens: null,
     });

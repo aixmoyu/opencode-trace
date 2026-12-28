@@ -112,13 +112,13 @@ describe("cmdEnable", () => {
 
   it("-d local sets storage preference to local", async () => {
     await cmdEnable(["-d", "local"]);
-    expect(record.setStoragePreference).toHaveBeenCalledWith("local", GLOBAL_TRACE_DIR);
+    expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, GLOBAL_TRACE_DIR, "local");
     expect(logSpy).toHaveBeenCalledWith("Trace enabled (scope: global, storage: local)");
   });
 
   it("-d global sets storage preference to global", async () => {
     await cmdEnable(["-d", "global"]);
-    expect(record.setStoragePreference).toHaveBeenCalledWith("global", GLOBAL_TRACE_DIR);
+    expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, GLOBAL_TRACE_DIR, "global");
     expect(logSpy).toHaveBeenCalledWith("Trace enabled (scope: global, storage: global)");
   });
 
@@ -129,7 +129,7 @@ describe("cmdEnable", () => {
 
   it("all flags combined - enables all three scopes and sets storage", async () => {
     await cmdEnable(["-g", "-l", "-s", "my-session", "-d", "local"]);
-    expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, GLOBAL_TRACE_DIR);
+    expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, GLOBAL_TRACE_DIR, "local");
     expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, LOCAL_TRACE_DIR);
     expect(record.setSessionEnabled).toHaveBeenCalledWith("my-session", true, GLOBAL_TRACE_DIR);
     expect(record.setSessionStoragePreference).toHaveBeenCalledWith(

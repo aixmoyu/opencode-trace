@@ -73,6 +73,7 @@ export interface Conversation {
   usage: {
     inputMissTokens: number | null;
     inputHitTokens: number | null;
+    cacheWriteTokens?: number;
     outputTokens: number | null;
   } | null;
   stream: boolean;

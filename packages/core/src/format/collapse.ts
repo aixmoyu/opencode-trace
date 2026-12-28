@@ -339,6 +339,8 @@ function conversationsMapToCollapsedXML(
       lines.push(
         `      <inputHitTokens>${conv.usage.inputHitTokens ?? 0}</inputHitTokens>`,
       );
+      if (conv.usage.cacheWriteTokens != null)
+        lines.push(`      <cacheWriteTokens>${conv.usage.cacheWriteTokens}</cacheWriteTokens>`);
       lines.push(
         `      <outputTokens>${conv.usage.outputTokens ?? 0}</outputTokens>`,
       );

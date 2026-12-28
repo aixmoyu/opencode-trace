@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, promises as fs } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { claimRecovery, release, reserve } from "./reservation.js";
 import { randomUUID } from "node:crypto";
 import {
   logger,
   parse,
   safeRename,
+  safeUnlink,
   store,
   type TraceRecord,
 } from "@opencode-trace/core";
@@ -110,7 +112,7 @@ export class FallbackReconciler {
       const seq = Number.parseInt(seqStr, 10);
       const firstSeenAt = Number.parseInt(tsStr, 10);
 
-      const sourcePath = join(fallbackDir, name);
+      let sourcePath = join(fallbackDir, name);
       const sessionDir = join(this.traceDir, session);
       let target = seq;
       let locked = false;
@@ -126,17 +128,35 @@ export class FallbackReconciler {
         const record: TraceRecord = payload.record ?? payload;
         if (!record || typeof record !== "object" || !record.request)
           throw new Error("Invalid fallback record");
-        if (existsSync(join(sessionDir, seq + ".json"))) {
-          target = reserve(this.traceDir, session);
+        record.id = seq;
+        let targetPath = join(sessionDir, seq + ".json");
+        let committed = false;
+        if (existsSync(targetPath)) {
+          const existing = await fs.readFile(targetPath, "utf8");
+          try {
+            committed = isDeepStrictEqual(JSON.parse(existing), record);
+          } catch {
+            // A damaged original still owns its sequence number.
+          }
+          if (!committed) {
+            target = reserve(this.traceDir, session);
+            // Persist the new number before publishing. If cleanup fails or
+            // the host exits, the next run compares against this same file.
+            const next = join(fallbackDir, session + "-" + target + "-" + tsStr + ".json");
+            await safeRename(sourcePath, next);
+            sourcePath = next;
+            targetPath = join(sessionDir, target + ".json");
+            record.id = target;
+          }
         }
-        record.id = target;
-        const targetPath = join(sessionDir, target + ".json");
-        const tmp = targetPath + "." + randomUUID() + ".tmp";
-        await fs.writeFile(tmp, JSON.stringify(record, null, 2), {
-          flag: "wx",
-        });
-        await safeRename(tmp, targetPath);
-        await fs.unlink(sourcePath);
+        if (!committed) {
+          const tmp = targetPath + "." + randomUUID() + ".tmp";
+          await fs.writeFile(tmp, JSON.stringify(record, null, 2), {
+            flag: "wx",
+          });
+          await safeRename(tmp, targetPath);
+        }
+        await safeUnlink(sourcePath);
         try {
           const response = record.response;
           if (
@@ -158,7 +178,10 @@ export class FallbackReconciler {
               { flag: "wx" },
             );
           }
-          await fs.appendFile(
+          const indexed = committed && store.readTimelineIndex(session, {
+            traceDir: this.traceDir,
+          }).some((entry) => entry.seq === target);
+          if (!indexed) await fs.appendFile(
             join(sessionDir, "timeline.ndjson"),
             JSON.stringify({
               ...store.timelineSource(record, await fs.stat(targetPath)),

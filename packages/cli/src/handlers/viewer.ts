@@ -1,13 +1,19 @@
 import { spawn } from "node:child_process";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 
 export async function cmdViewer(args: string[]): Promise<void> {
-  const viewerPath = resolve(__dirname, "..", "..", "viewer", "cli.js");
+  let viewerPath: string;
+  try {
+    const manifest = require.resolve("@opencode-trace/viewer/package.json");
+    viewerPath = resolve(dirname(manifest), require(manifest).bin["opencode-trace-viewer"]);
+  } catch {
+    throw new Error("Install @opencode-trace/viewer alongside @opencode-trace/cli to use this command.");
+  }
 
-  const child = spawn("node", [viewerPath, ...args], { stdio: "inherit" });
+  const child = spawn(process.execPath, [viewerPath, ...args], { stdio: "inherit" });
 
   child.on("error", (err) => {
     console.error(`Failed to spawn viewer: ${err.message}`);

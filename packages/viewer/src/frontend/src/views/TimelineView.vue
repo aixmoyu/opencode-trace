@@ -284,6 +284,7 @@ interface Metadata {
   tokenUsage?: {
     inputMissTokens: number;
     inputHitTokens: number;
+    cacheWriteTokens?: number;
     outputTokens: number;
     totalTokens: number;
     cacheHitRate?: number;
@@ -344,6 +345,9 @@ const metadataSections = computed(() => {
           key: "Input (hit)",
           value: formatNumber(metadata.value.tokenUsage.inputHitTokens),
         },
+        ...(metadata.value.tokenUsage.cacheWriteTokens
+          ? [{ key: "Cache write", value: formatNumber(metadata.value.tokenUsage.cacheWriteTokens) }]
+          : []),
         {
           key: "Output",
           value: formatNumber(metadata.value.tokenUsage.outputTokens),

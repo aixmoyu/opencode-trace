@@ -143,8 +143,9 @@ global OFF →  check local
 | `global` | `~/.opencode-trace/` | User home directory (default) |
 | `local` | `<project>/.opencode-trace/` | Project directory |
 
-**Storage resolution** (smallest scope wins):
+**Storage resolution**
 ```
+recorded session → keep its original directory, pause if split across both
 session has preference  →  use session preference
 session has no preference →  use global preference (default: global)
 ```
