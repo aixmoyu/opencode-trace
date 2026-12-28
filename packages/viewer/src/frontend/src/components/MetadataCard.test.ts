@@ -1,10 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, RouterLinkStub } from "@vue/test-utils";
 import MetadataCard from "./MetadataCard.vue";
 
 describe("MetadataCard", () => {
   it("renders title correctly", () => {
     const wrapper = mount(MetadataCard, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         title: "Session Statistics",
         sections: [],
@@ -16,6 +17,7 @@ describe("MetadataCard", () => {
 
   it("renders sections with items", () => {
     const wrapper = mount(MetadataCard, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         title: "Test",
         sections: [
@@ -38,6 +40,7 @@ describe("MetadataCard", () => {
 
   it("applies highlight modifier correctly", () => {
     const wrapper = mount(MetadataCard, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         title: "Test",
         sections: [
@@ -55,6 +58,7 @@ describe("MetadataCard", () => {
 
   it("renders inline stat row", () => {
     const wrapper = mount(MetadataCard, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
       props: {
         title: "Test",
         sections: [

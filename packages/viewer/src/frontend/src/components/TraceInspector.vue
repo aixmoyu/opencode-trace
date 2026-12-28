@@ -128,7 +128,7 @@
                   part.type === 'tool_call' && part.id && resultFor(part.id)
                 "
               >
-                <h4 v-if="part.type !== 'reasoning'">
+                <h4>
                   Result · #{{ resultFor(part.id)?.id }}
                 </h4>
                 <pre>{{ prettyResult(resultFor(part.id)?.content) }}</pre>

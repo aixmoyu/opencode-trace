@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { mount } from "@vue/test-utils";
 import ChangeSummary from "./ChangeSummary.vue";
-import type { Block } from "../utils/block-defs";
+import type { Block, DisplayDelta } from "../utils/block-defs";
 
-function text(change: { delta?: unknown } | null) {
+function text(change: { delta?: DisplayDelta } | null) {
   return mount(ChangeSummary, { props: { change } }).text();
 }
 

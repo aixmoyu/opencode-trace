@@ -11,7 +11,8 @@
     "build": "turbo run build",
     "build:frontend": "turbo run build:frontend",
     "test": "turbo run test",
-    "lint": "turbo run lint",
+    "test:st": "node --test tests/system/installed.test.mjs",
+    "lint": "vue-tsc --noEmit -p packages/viewer/src/frontend",
     "clean": "node scripts/clean.mjs && turbo run clean",
     "cli": "node packages/cli/dist/index.js",
     "viewer": "node packages/viewer/dist/cli.js",
@@ -32,7 +33,8 @@
     "prettier": "^3.8.3",
     "turbo": "^2.0.0",
     "typescript": "^5.3.0",
-    "vitest": "^4.1.5"
+    "vitest": "^4.1.5",
+    "vue-tsc": "3.4.5"
   },
   "packageManager": "npm@10.0.0",
   "engines": {

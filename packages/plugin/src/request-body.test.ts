@@ -19,3 +19,22 @@ it.each([
   expect(await readRequestText(request)).toBe(json);
   expect(request.bodyUsed).toBe(false);
 });
+
+it.each([
+  ["identity", Buffer.from([0xff])],
+  ["gzip", gzipSync(Buffer.from([0xff]))],
+  ["br", Buffer.from([0xff])],
+  ["deflate", Buffer.from([0x78, 0x9c])],
+  ["unsupported", Buffer.from("{broken")],
+] as const)(
+  "rejects malformed %s input without consuming the original bytes",
+  async (encoding, data) => {
+    const request = new Request("https://example.org", {
+      method: "POST",
+      headers: { "content-encoding": encoding },
+      body: Uint8Array.from(data),
+    });
+    await expect(readRequestText(request)).rejects.toThrow();
+    expect(Buffer.from(await request.arrayBuffer())).toEqual(data);
+  },
+);

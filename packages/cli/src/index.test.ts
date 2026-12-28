@@ -37,39 +37,14 @@ afterEach(() => {
   rmSync(testDir, { recursive: true, force: true });
 });
 
-describe("parseCollapse", () => {
-  it("should accept valid collapse options in flags", () => {
-    const result = runCLI("help --collapse sys,tool,msgs");
-    expect(result.exitCode).toBe(0);
-  });
-});
-
-describe("parseCollapseBlocks", () => {
-  it("should accept valid block types in flags", () => {
-    const result = runCLI("help --collapse-blocks text,thinking");
-    expect(result.exitCode).toBe(0);
-  });
-});
-
-describe("export validation", () => {
-  it("help shows output folder requirement for conversation export", () => {
-    const result = runCLI("help");
-    expect(result.stdout).toContain("-o: output folder path");
-  });
-});
-
-describe("help text", () => {
-  it("should show --collapse option in help", () => {
-    const result = runCLI("help");
-    expect(result.stdout).toContain("--collapse");
-    expect(result.stdout).toContain("sys,tool,msgs");
-  });
-
-  it("should show --collapse-blocks option in help", () => {
-    const result = runCLI("help");
-    expect(result.stdout).toContain("--collapse-blocks");
-    expect(result.stdout).toContain("text,thinking,td,tc,tr,image,other");
-  });
+it("documents the export destination, OTLP and collapse options", () => {
+  const { exitCode, stdout } = runCLI("help");
+  expect(exitCode).toBe(0);
+  expect(stdout).toContain("-o: output folder path");
+  expect(stdout).toContain("raw/otlp");
+  expect(stdout).toContain("--collapse sys,tool,msgs");
+  expect(stdout).toContain("--collapse-blocks");
+  expect(stdout).toContain("text,thinking,td,tc,tr,image,other");
 });
 
 describe("--local flag", () => {

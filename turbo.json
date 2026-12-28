@@ -1,19 +1,17 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["tsconfig.json", "scripts/sync-version.mjs"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
     "build:frontend": {
-      "dependsOn": ["build"],
-      "outputs": ["dist/frontend/**"]
+      "dependsOn": ["^build"],
+      "outputs": ["dist/public/**"]
     },
     "test": {
       "dependsOn": ["build"],
-      "outputs": []
-    },
-    "lint": {
       "outputs": []
     },
     "clean": {

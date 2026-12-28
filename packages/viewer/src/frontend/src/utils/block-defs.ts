@@ -5,13 +5,21 @@ export interface Block {
   text?: string;
   thinking?: string;
   name?: string;
-  description?: string;
+  description?: string | null;
   parameters?: unknown;
   inputSchema?: unknown;
   arguments?: string;
   toolCallId?: string;
   content?: string;
   data?: unknown;
+}
+
+// Old traces and partial deltas can omit either side of a change.
+type BlockChanges = { added?: Block[]; removed?: Block[] };
+export interface DisplayDelta {
+  sys?: BlockChanges;
+  tool?: BlockChanges;
+  msgs?: BlockChanges[];
 }
 
 export interface BlockDef {

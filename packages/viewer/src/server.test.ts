@@ -1,3 +1,4 @@
+/** @vitest-environment node */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -125,7 +126,7 @@ vi.mock("@opencode-trace/core", async (importOriginal) => {
       getGlobalTraceEnabled: vi.fn().mockReturnValue(false),
       setGlobalTraceEnabled: vi.fn(),
     },
-    getTraceDir: vi.fn().mockReturnValue("/tmp/test-trace"),
+    getTraceDir: vi.fn(() => join(tmpdir(), "test-trace")),
   };
 });
 
@@ -190,7 +191,7 @@ const mockRecord: TraceRecord = {
   lastTokenAt: 1200,
 };
 
-describe("createViewer (real integration)", () => {
+describe("Viewer routes with mocked core", () => {
   let testDir: string;
   let instance: ViewerInstance | null = null;
 
@@ -1017,9 +1018,8 @@ describe("createViewer (real integration)", () => {
         traceDir: testDir,
       });
       try {
-        const addr = realInstance.app!.server.address();
-        const port =
-          typeof addr === "object" && addr ? addr.port : Number(realInstance.url.split(":").pop());
+        const port = Number(new URL(realInstance.url).port);
+        expect(port).toBeGreaterThan(0);
         const http = await import("node:http");
         const body = await new Promise<string>((resolve, reject) => {
           const req = http.request(
@@ -1330,152 +1330,36 @@ describe("createViewer (real integration)", () => {
     });
   });
 
-  describe("validateSessionId (via 400 responses)", () => {
-    it("rejects empty sessionId (in URL path)", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions//timeline",
-      });
-      expect(response.statusCode).toBeGreaterThanOrEqual(400);
-    });
+  describe("route parameters", () => {
+    it.each(["", "foo%24bar", "foo%2Fbar", "foo!bar", "foo.bar", "fallback", "x".repeat(257)])(
+      "rejects invalid session %j without looking it up",
+      async (sessionId) => {
+        instance = await createViewer({ noListen: true, traceDir: testDir });
+        const response = await instance.app!.inject(`/api/sessions/${sessionId}/timeline`);
+        // Fastify may reject missing or oversized parameters before the handler.
+        if (!sessionId || sessionId.length > 256) expect([400, 404]).toContain(response.statusCode);
+        else expect(response.statusCode).toBe(400);
+        expect(store.readSessionMetadata).not.toHaveBeenCalled();
+      },
+    );
 
-    it("rejects sessionId with special characters", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/foo%24bar/timeline",
-      });
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("rejects sessionId with slash", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/foo%2Fbar/timeline",
-      });
-      expect(response.statusCode).toBeGreaterThanOrEqual(400);
-    });
-
-    it("rejects sessionId with non-alphanumeric special chars", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/foo!bar/timeline",
-      });
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("rejects sessionId with hyphen at edge (still valid in regex)", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/valid-id-123/timeline",
-      });
+    it("accepts a hyphenated session ID and reports a missing session", async () => {
+      instance = await createViewer({ noListen: true, traceDir: testDir });
+      const response = await instance.app!.inject("/api/sessions/valid-id-123/timeline");
       expect(response.statusCode).toBe(404);
       expect(response.json()).toEqual({ error: "Session not found" });
     });
 
-    it("rejects sessionId with dot", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/foo.bar/timeline",
-      });
-      expect(response.statusCode).toBe(400);
-    });
-  });
-
-  describe("validateRecordId (via 400 responses)", () => {
-    it("rejects recordId=0", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/abc/records/0/latency",
-      });
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("rejects negative recordId", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/abc/records/-1/latency",
-      });
-      expect(response.statusCode).toBeGreaterThanOrEqual(400);
-    });
-
-    it("rejects non-numeric recordId", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/abc/records/abc/latency",
-      });
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("rejects recordId > 999999", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/abc/records/1000000/latency",
-      });
-      expect(response.statusCode).toBe(400);
-    });
-
-    it("rejects recordId that is purely non-numeric", async () => {
-      instance = await createViewer({
-        port: 0,
-        noListen: true,
-        traceDir: testDir,
-      });
-      const response = await instance.app!.inject({
-        method: "GET",
-        url: "/api/sessions/abc/records/abc/latency",
-      });
-      expect(response.statusCode).toBe(400);
-    });
+    it.each(["0", "-1", "abc", "1000000", "1abc", "1.5", "1e2"])(
+      "rejects invalid record %s instead of reading a numeric prefix",
+      async (recordId) => {
+        instance = await createViewer({ noListen: true, traceDir: testDir });
+        const response = await instance.app!.inject(`/api/sessions/abc/records/${recordId}/genai`);
+        expect(response.statusCode).toBe(400);
+        expect(response.json()).toEqual({ error: "Invalid record ID format" });
+        expect(store.getRecord).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe("findSessionTraceDir dual-dir resolution", () => {
