@@ -388,6 +388,62 @@ describe("TimelineView", () => {
     wrapper.unmount();
   });
 
+  it("resizes the timeline and the request list from their grips and persists the sizes", async () => {
+    // Node's built-in localStorage needs a file; supply an in-memory one.
+    const memory = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => memory.get(key) ?? null,
+      setItem: (key: string, value: string) => void memory.set(key, value),
+      removeItem: (key: string) => void memory.delete(key),
+    });
+    setFetchResponses();
+    // The grips measure their neighbours: 200px chart, 600px request list.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const grip = this.getAttribute("role") === "separator";
+      return {
+        width: this.classList.contains("ledger") ? 600 : 1200,
+        height: grip ? 6 : this.classList.contains("overview") ? 200 : 400,
+        top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}),
+      } as DOMRect;
+    });
+    const wrapper = await mountTimeline();
+    await flushPromises();
+    try {
+      const chartGrip = wrapper.get('[aria-label="Resize timeline"]').element;
+      expect(wrapper.get(".overview").attributes("style")).toBeUndefined();
+      // 200px chart + 40px drag, clamped to leave 145px for the panes below.
+      chartGrip.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientY: 0 }));
+      chartGrip.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientY: 40 }));
+      chartGrip.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+      await flushPromises();
+      expect((wrapper.get(".overview").element as HTMLElement).style.height).toBe("240px");
+      expect(localStorage.getItem("ot-chart-height")).toBe("240");
+      expect(wrapper.get('[aria-label="Resize timeline"]').attributes("aria-valuenow")).toBe("200");
+      // Keyboard steps start from the stored size rather than the layout.
+      await wrapper.get('[aria-label="Resize timeline"]').trigger("keydown", { key: "ArrowDown" });
+      expect((wrapper.get(".overview").element as HTMLElement).style.height).toBe("256px");
+      const split = wrapper.get(".split:not(.wide)").element as HTMLElement;
+      expect(split.style.getPropertyValue("--pane")).toBe("");
+      await wrapper.get('[aria-label="Resize request list"]').trigger("keydown", { key: "ArrowRight", shiftKey: true });
+      expect(split.style.getPropertyValue("--pane")).toBe("664px");
+      expect(localStorage.getItem("ot-pane-size")).toBe("664");
+      // Resetting returns to the responsive default and clears the stored size.
+      await wrapper.get('[aria-label="Resize timeline"]').trigger("dblclick");
+      await wrapper.get('[aria-label="Resize request list"]').trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect((wrapper.get(".overview").element as HTMLElement).style.height).toBe("");
+      expect(split.style.getPropertyValue("--pane")).toBe("");
+      expect(localStorage.getItem("ot-chart-height")).toBeNull();
+      expect(localStorage.getItem("ot-pane-size")).toBeNull();
+      // The pane grip disappears with the inspector.
+      await wrapper.find(".close").trigger("click");
+      expect(wrapper.find('[aria-label="Resize request list"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("filters intersecting requests on drag and resets the range", async () => {
     setFetchResponses();
     const wrapper = await mountTimeline();

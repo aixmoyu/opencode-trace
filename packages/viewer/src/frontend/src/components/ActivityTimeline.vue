@@ -1,5 +1,10 @@
 <template>
-  <section class="overview" aria-label="Session activity">
+  <section
+    class="overview"
+    :class="{ sized: height != null }"
+    :style="height == null ? undefined : { height: height + 'px' }"
+    aria-label="Session activity"
+  >
     <div class="bar">
       <div class="modes" role="group" aria-label="Timeline scale">
         <button
@@ -172,6 +177,8 @@ const props = defineProps<{
   active?: string;
   hover?: string;
   matches: Set<number>;
+  // Full height in CSS pixels; unset sizes the plot to its content.
+  height?: number;
 }>();
 const emit = defineEmits<{
   pick: [Activity];
@@ -486,7 +493,22 @@ watch(
   flex: none;
   position: relative;
   z-index: 3;
-  border-bottom: 1px solid var(--border);
+}
+/* A user-set height stretches the plot; the ruler stays at the bottom. */
+.overview.sized {
+  display: flex;
+  flex-direction: column;
+}
+.overview.sized .chart {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.overview.sized .lanes {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
 }
 .bar,
 .modes {
@@ -571,6 +593,15 @@ watch(
   height: calc(var(--plot-height) + 19px);
   touch-action: pan-y;
 }
+.overview.sized .track {
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  min-height: calc(var(--plot-height) + 19px);
+}
+.overview.sized .labels {
+  align-content: start;
+}
 .gridline,
 .boundary,
 .cursor {
@@ -581,11 +612,21 @@ watch(
   background: var(--border);
   pointer-events: none;
 }
+/* Stretch the vertical guides to the ruler when the plot is taller. */
+.overview.sized .gridline,
+.overview.sized .boundary,
+.overview.sized .cursor {
+  height: calc(100% - 19px);
+}
 /* A margin would constrain the sticky ruler to the bottom of the last row. */
 .track::before {
   content: "";
   display: block;
   height: var(--plot-height);
+}
+.overview.sized .track::before {
+  height: auto;
+  flex: 1;
 }
 .labels::after {
   content: "";
