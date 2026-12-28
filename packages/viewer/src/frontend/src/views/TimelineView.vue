@@ -35,11 +35,25 @@
       :active="currentEvent?.key"
       :matches="matches"
       :hover="hover"
+      :height="chartHeight"
       @hover="hover = $event"
       @pick="jump"
       @focus="focus = $event"
     />
-    <div class="split" :class="{ wide: !inspect }">
+    <Splitter
+      v-if="events.length"
+      v-model="chartHeight"
+      class="chart-grip"
+      axis="y"
+      :min="100"
+      :min-secondary="145"
+      label="Resize timeline"
+    />
+    <div
+      class="split"
+      :class="{ wide: !inspect }"
+      :style="paneSize == null ? undefined : { '--pane': paneSize + 'px' }"
+    >
       <section class="ledger">
         <div class="tools">
           <input
@@ -213,6 +227,13 @@
           </button>
         </footer>
       </section>
+      <Splitter
+        v-if="inspect"
+        v-model="paneSize"
+        :min="360"
+        :min-secondary="240"
+        label="Resize request list"
+      />
       <TraceInspector
         v-if="selected && inspect"
         ref="inspector"
@@ -243,6 +264,7 @@ import {
   formatDuration,
 } from "../utils/format";
 import ActivityTimeline from "../components/ActivityTimeline.vue";
+import Splitter from "../components/Splitter.vue";
 import { requestTiming, requestKind, lane, type Activity, type Kind } from "../utils/trajectory";
 import TraceInspector from "../components/TraceInspector.vue";
 import MetadataCard from "../components/MetadataCard.vue";
@@ -628,6 +650,28 @@ const selected = computed(
     visible.value.find((r) => r.rec.id === active.value) ?? visible.value[0],
 );
 const inspect = ref(true);
+// Pane sizes persist across sessions; null keeps the responsive CSS default.
+function stored(key: string) {
+  const read = () => {
+    try {
+      const raw = localStorage.getItem(key);
+      const value = raw == null ? NaN : Number(raw);
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+      return null;
+    }
+  };
+  const size = ref<number | null>(read());
+  watch(size, (value) => {
+    try {
+      if (value == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, String(value));
+    } catch {}
+  });
+  return size;
+}
+const chartHeight = stored("ot-chart-height");
+const paneSize = stored("ot-pane-size");
 const inspector = ref<InstanceType<typeof TraceInspector>>();
 const activeKey = ref<string>();
 const hover = ref<string>();
@@ -1082,11 +1126,20 @@ footer button:hover {
   overflow: auto;
   flex: none;
 }
+.chart-grip {
+  flex: none;
+  height: 6px;
+}
 .split {
+  --grip: 6px;
+  /* The request list keeps its own size; the inspector takes the rest. */
+  grid-template-columns:
+    minmax(0, clamp(360px, var(--pane, 53%), calc(100% - 246px)))
+    var(--grip)
+    minmax(0, 1fr);
   flex: 1;
   min-height: 145px;
   display: grid;
-  grid-template-columns: minmax(490px, 53%) minmax(0, 1fr);
 }
 .split.wide {
   grid-template-columns: 100%;
@@ -1096,7 +1149,6 @@ footer button:hover {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  border-right: 1px solid var(--border);
   container-type: inline-size;
 }
 .tools {
@@ -1321,10 +1373,10 @@ footer {
   .split:not(.wide) {
     min-height: 202px;
     grid-template-columns: 100%;
-    grid-template-rows: 44% minmax(0, 1fr);
-  }
-  .ledger {
-    border-bottom: 1px solid var(--border);
+    grid-template-rows:
+      minmax(0, clamp(120px, var(--pane, 44%), calc(100% - 126px)))
+      var(--grip)
+      minmax(0, 1fr);
   }
   .sid,
   .titlebar span:last-of-type,
@@ -1346,7 +1398,10 @@ footer {
 @media (min-width: 760px) and (max-width: 940px) and (max-height: 520px) {
   .split:not(.wide) {
     min-height: 150px;
-    grid-template-columns: 50% minmax(0, 1fr);
+    grid-template-columns:
+      minmax(0, clamp(360px, var(--pane, 50%), calc(100% - 246px)))
+      var(--grip)
+      minmax(0, 1fr);
     grid-template-rows: 100%;
   }
 }
