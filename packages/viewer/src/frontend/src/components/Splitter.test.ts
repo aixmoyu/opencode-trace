@@ -29,7 +29,7 @@ async function fixture(props: Record<string, unknown> = {}) {
   // The grip must sit between the two panes, not after them. Moving it is a
   // resize from the observer's point of view.
   host.insertBefore(wrapper.element, host.querySelector(".b")!);
-  observers.forEach((observe) => observe([]));
+  observers.forEach((observe) => observe());
   await wrapper.vm.$nextTick();
   return wrapper;
 }
@@ -75,7 +75,7 @@ describe("Splitter", () => {
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual([355]);
     fire(grip.element, "pointermove", { clientY: -100 });
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual([100]);
-    fire(document, "pointerup");
+    fire(document.body, "pointerup");
     expect(document.body.className).toBe("");
     wrapper.unmount();
   });
