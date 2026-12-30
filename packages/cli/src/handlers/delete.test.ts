@@ -45,6 +45,7 @@ function member(id: string, traceDir = GLOBAL_TRACE_DIR) {
 
 beforeEach(() => {
   deleteSessionMock = vi.spyOn(store, "deleteSession").mockResolvedValue(undefined);
+  deleteSessionMock.mockClear();
   membersMock = vi.spyOn(store, "lockedSessionMembers");
   membersMock.mockResolvedValue([member("ses_old")]);
   findDirMock = vi.spyOn(utils, "findSessionTraceDir").mockReturnValue(GLOBAL_TRACE_DIR);
@@ -131,6 +132,40 @@ describe("cmdDelete", () => {
   it("deduplicates session IDs", async () => {
     await cmdDelete(["ses_old", "ses_old", "--yes"]);
     expect(membersMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("dry-run only describes the plan, even together with --yes", async () => {
+    await cmdDelete(["ses_old", "--dry-run", "--yes"]);
+    expect(logSpy).toHaveBeenCalledWith("ses_old  (global, 1 session in tree)");
+    expect(logSpy).toHaveBeenCalledWith("Dry run: nothing was deleted.");
+    expect(deleteSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes a tree once when both a child and its parent are named, in either order", async () => {
+    for (const order of [
+      ["ses_child", "ses_parent"],
+      ["ses_parent", "ses_child"],
+    ]) {
+      vi.clearAllMocks();
+      // The parent's plan owns the whole tree; the child's plan only knows itself.
+      membersMock.mockImplementation(async (id: string) =>
+        id === "ses_parent" ? [member("ses_parent"), member("ses_child")] : [member(id)],
+      );
+
+      await cmdDelete([...order, "--yes"]);
+
+      expect(deleteSessionMock).toHaveBeenCalledTimes(1);
+      expect(deleteSessionMock).toHaveBeenCalledWith(
+        "ses_parent",
+        expect.objectContaining({ expectedIds: ["ses_parent", "ses_child"] }),
+      );
+      expect(logSpy).toHaveBeenCalledWith("note     ses_child is removed with ses_parent");
+      expect(logSpy).toHaveBeenCalledWith(
+        "ses_parent  [+1 sub-session]  (global, 2 sessions in tree)",
+      );
+      expect(logSpy).toHaveBeenCalledWith("Deleted 1 session.");
+      expect(exitSpy).not.toHaveBeenCalled();
+    }
   });
 
   it("reports failures and exits 1", async () => {

@@ -57,6 +57,22 @@ export default defineConfigWithVueTs(
     },
   },
   {
+    name: "opencode-trace/node-system-tests",
+    // The installed-package tests run under `node --test`; they use Node globals.
+    files: ["tests/system/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        process: "readonly",
+        Buffer: "readonly",
+        URL: "readonly",
+        fetch: "readonly",
+        Headers: "readonly",
+        Request: "readonly",
+        AbortSignal: "readonly",
+      },
+    },
+  },
+  {
     name: "opencode-trace/vue-tests",
     files: ["**/*.test.ts"],
     rules: {

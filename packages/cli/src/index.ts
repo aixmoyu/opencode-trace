@@ -65,7 +65,7 @@ Commands:
                                    --dry-run: only show what would be deleted
                                    --yes: skip the confirmation prompt
   delete <session-id>... [--yes]  Delete sessions and their sub-sessions
-  import <file.zip> [--to global|local] [--on-conflict prompt|rename|skip|overwrite]
+  import <file.zip>... [--to global|local] [--on-conflict prompt|rename|skip|overwrite]
                                    Restore a ZIP exported by \`export\` or the viewer
                                    --on-conflict prompt: report conflicts and import nothing (default)
   migrate <session-id> --to global|local [--dry-run] [--yes]

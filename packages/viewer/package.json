@@ -16,8 +16,7 @@
     "build:frontend": "vite build --config src/frontend/vite.config.ts",
     "test": "vitest run",
     "test:watch": "vitest watch",
-    "clean": "node ../../scripts/clean.mjs",
-    "lint": "eslint src --max-warnings=216 --config ../../eslint.config.mjs"
+    "clean": "node ../../scripts/clean.mjs"
   },
   "dependencies": {
     "@fastify/cors": "^11.2.0",

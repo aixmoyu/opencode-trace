@@ -65,6 +65,7 @@ export {
   lastActivity,
   selectPruneCandidates,
   planPrune,
+  assertPruneKeepsSomething,
   pruneSessions,
   estimateSessionBytes,
   type PruneCriteria,
@@ -79,4 +80,6 @@ export {
   type MigratePlan,
   type MigrateResult,
   type MigrateOptions,
+  type MigrateMetadataMerge,
+  type MigrateMetadataConflict,
 } from "./migrate.js";

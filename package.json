@@ -12,7 +12,7 @@
     "build:frontend": "turbo run build:frontend",
     "test": "turbo run test",
     "test:st": "node --test tests/system/installed.test.mjs",
-    "lint": "vue-tsc --noEmit -p packages/viewer/src/frontend && turbo run lint && node scripts/check-format.mjs",
+    "lint": "vue-tsc --noEmit -p packages/viewer/src/frontend && npm run lint:eslint && node scripts/check-format.mjs",
     "clean": "node scripts/clean.mjs && turbo run clean",
     "cli": "node packages/cli/dist/index.js",
     "viewer": "node packages/viewer/dist/cli.js",

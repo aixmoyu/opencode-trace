@@ -11,6 +11,7 @@ vi.mock("@opencode-trace/core", async (importOriginal) => {
       ...original.store,
       validatePruneCriteria: vi.fn(),
       planPrune: vi.fn(),
+      assertPruneKeepsSomething: vi.fn(),
       pruneSessions: vi.fn(),
       estimateSessionBytes: vi.fn(),
     },
@@ -24,6 +25,7 @@ import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR } from "../utils.js";
 const planPruneMock = vi.mocked(mockedCore.planPrune);
 const pruneSessionsMock = vi.mocked(mockedCore.pruneSessions);
 const validateMock = vi.mocked(mockedCore.validatePruneCriteria);
+const keepsSomethingMock = vi.mocked(mockedCore.assertPruneKeepsSomething);
 const bytesMock = vi.mocked(mockedCore.estimateSessionBytes);
 
 let logSpy: ReturnType<typeof vi.spyOn>;
@@ -31,9 +33,12 @@ let errSpy: ReturnType<typeof vi.spyOn>;
 let exitSpy: ReturnType<typeof vi.spyOn>;
 let ttyDescriptor: PropertyDescriptor | undefined;
 
-function plan(entries: { id: string; reason: "older-than" | "keep-last" }[] = []) {
+function plan(
+  entries: { id: string; reason: "older-than" | "keep-last" }[] = [],
+  total = entries.length,
+) {
   return {
-    total: entries.length,
+    total,
     entries: entries.map((e) => ({
       ...e,
       traceDir: GLOBAL_TRACE_DIR,
@@ -41,6 +46,7 @@ function plan(entries: { id: string; reason: "older-than" | "keep-last" }[] = []
       members: [{ id: e.id, traceDir: GLOBAL_TRACE_DIR, backups: [], revision: "a".repeat(64) }],
     })),
     skipped: [] as { id: string; reason: string }[],
+    removedIds: entries.map((e) => e.id),
   };
 }
 
@@ -61,6 +67,7 @@ beforeEach(() => {
   ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
   setTTY(false);
   validateMock.mockImplementation(() => {});
+  keepsSomethingMock.mockImplementation(() => {});
   planPruneMock.mockResolvedValue(plan());
   pruneSessionsMock.mockResolvedValue({ deleted: [], errors: [] });
   bytesMock.mockReturnValue(0);
@@ -146,9 +153,63 @@ describe("cmdPrune", () => {
     await cmdPrune(["--older-than", "30d", "--dry-run"]);
     const output = logSpy.mock.calls.map((c: unknown[]) => String(c[0]));
     expect(output[0]).toContain("old  last:2026-01-01T00:00:00.000Z  (2.0 KB, older-than)");
-    expect(output[1]).toBe("1 session to delete, 2.0 KB total.");
+    expect(output[1]).toBe("1 session to delete (1 session in total), 2.0 KB total.");
     expect(output[2]).toBe("Dry run: nothing was deleted.");
     expect(pruneSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects options this command does not implement before planning", async () => {
+    for (const args of [
+      ["--older-than", "30d", "--keep-days", "30"],
+      ["--older-than", "30d", "--exclude", "b"],
+      ["--older-than", "30d", "--prune-everything"],
+    ]) {
+      vi.clearAllMocks();
+      await expect(cmdPrune(args)).rejects.toThrow("exit_1");
+      expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/^Error: Unknown option:/));
+    }
+    expect(planPruneMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a missing flag value and extra positional arguments", async () => {
+    await expect(cmdPrune(["--older-than"])).rejects.toThrow("exit_1");
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("Missing value for --older-than"));
+    await expect(cmdPrune(["--older-than", "30d", "b"])).rejects.toThrow("exit_1");
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("Unexpected argument: b"));
+    expect(planPruneMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a plan that would remove every session without an explicit --keep-last", async () => {
+    keepsSomethingMock.mockImplementation(() => {
+      throw new Error(
+        "This would remove every session. Pass --keep-last <n> to confirm how many to keep.",
+      );
+    });
+    planPruneMock.mockResolvedValue(plan([{ id: "only", reason: "older-than" }]));
+    await expect(cmdPrune(["--older-than", "30d", "--yes"])).rejects.toThrow("exit_1");
+    expect(errSpy).toHaveBeenCalledWith(
+      "Error: This would remove every session. Pass --keep-last <n> to confirm how many to keep.",
+    );
+    expect(pruneSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it("lists a tree with every sub-session it removes", async () => {
+    const p = plan([{ id: "parent", reason: "older-than" }]);
+    p.entries[0].members.push({
+      id: "child",
+      traceDir: GLOBAL_TRACE_DIR,
+      backups: [],
+      revision: "b".repeat(64),
+    });
+    p.removedIds.push("child");
+    planPruneMock.mockResolvedValue(p);
+    bytesMock.mockReturnValue(1024);
+    await cmdPrune(["--older-than", "30d", "--dry-run"]);
+    const output = logSpy.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(output[0]).toBe(
+      "parent  [+1 sub-session]  last:2026-01-01T00:00:00.000Z  (2.0 KB, older-than)",
+    );
+    expect(output[1]).toBe("1 session to delete (2 sessions in total), 2.0 KB total.");
   });
 
   it("refuses to delete without --yes when stdin is not a terminal", async () => {

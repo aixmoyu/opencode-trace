@@ -2,9 +2,20 @@
 // the same revision-checked path the viewer uses. Planning never touches disk;
 // execution re-verifies every member so a session that changed between the two
 // steps (new records, a sub-session, a split) is skipped instead of removed.
+//
+// Retention rules:
+//  * A session tree (a session plus its sub-sessions) is removed as a whole. If
+//    any member is protected by --keep-last, the whole tree is kept.
+//  * The plan's eligibility and the deletion revisions come from the same
+//    locked snapshot, so a session that receives records while pruning waits
+//    for the storage lock is re-evaluated, not deleted on stale evidence.
+//  * Without an explicit --keep-last, a plan that would remove every session is
+//    refused: an age filter must never empty the storage on its own.
+//  * A session whose activity time cannot be verified (no records, only control
+//    metadata such as a trace switch) is never selected by age.
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { lockedSessionMembers, type SessionMember } from "./members.js";
+import { resolveSessionTree, treeRoots, type SessionMember } from "./members.js";
 import { deleteSession } from "./write.js";
 import { sessionStorage } from "./location.js";
 import {
@@ -12,11 +23,13 @@ import {
   type BothDirsOptions,
   type SessionMetaWithScope,
 } from "./read.js";
+import { withStorageLocks } from "./lock.js";
+import { deletionRevision } from "./revision.js";
 
 export interface PruneCriteria {
   /** Remove sessions whose last activity is before this epoch (ms). */
   olderThan?: number;
-  /** Keep this many most-recent sessions regardless of age. */
+  /** Keep this many most-recent session trees regardless of age. */
   keepLast?: number;
 }
 
@@ -25,6 +38,7 @@ export interface PrunePlanEntry {
   traceDir: string;
   updatedAt: string | null;
   reason: "older-than" | "keep-last";
+  /** Every member removed for this entry: the session and its sub-sessions. */
   members: (SessionMember & { revision: string })[];
 }
 
@@ -37,8 +51,10 @@ export interface PrunePlan {
   entries: PrunePlanEntry[];
   /** Sessions matching the criteria that were left alone, with why. */
   skipped: PruneSkip[];
-  /** Number of sessions inspected. */
+  /** Number of distinct sessions inspected. */
   total: number;
+  /** Distinct member IDs the plan removes (roots plus their sub-sessions). */
+  removedIds: string[];
 }
 
 export function validatePruneCriteria(criteria: PruneCriteria): void {
@@ -54,40 +70,98 @@ export function validatePruneCriteria(criteria: PruneCriteria): void {
   }
 }
 
-// A session whose timestamps cannot be read counts as oldest (0) so that
-// age-based pruning still reaches it.
+// `null` when the session's activity cannot be verified: it has no record whose
+// timestamps could be read. Such a session is never old enough to prune.
 export function lastActivity(
   session: Pick<SessionMetaWithScope, "updatedAt" | "createdAt">,
-): number {
+): number | null {
   const stamp = session.updatedAt ?? session.createdAt;
   const time = stamp ? Date.parse(stamp) : Number.NaN;
-  return Number.isNaN(time) ? 0 : time;
+  return Number.isNaN(time) ? null : time;
+}
+
+// A session tree is a root plus every sub-session below it. Trees are the unit
+// of retention: they protect each other and are removed together.
+export function sessionTrees(
+  sessions: Pick<SessionMetaWithScope, "id" | "parentID" | "createdAt" | "updatedAt">[],
+) {
+  type Row = Pick<SessionMetaWithScope, "id" | "parentID" | "createdAt" | "updatedAt">;
+  const byId = new Map<string, Row>();
+  for (const session of sessions) if (!byId.has(session.id)) byId.set(session.id, session);
+  const parent = (id: string) => {
+    const p = byId.get(id)?.parentID;
+    return p && byId.has(p) ? p : null;
+  };
+  const rootOf = (id: string) => {
+    let root = id;
+    for (let depth = 0; depth < byId.size && parent(root); depth++) root = parent(root)!;
+    return root;
+  };
+  const members = new Map<string, Set<string>>();
+  for (const id of byId.keys()) {
+    const root = rootOf(id);
+    members.set(root, new Set([...(members.get(root) ?? []), id]));
+  }
+  return { rootOf, members, byId };
 }
 
 // Pure selection so the rule itself is cheap to test. --keep-last counts
-// distinct sessions, so a caller that passes unmerged rows (one per storage)
-// still gets one slot per split session.
+// distinct session trees, so a caller that passes unmerged rows (one per
+// storage) still gets one slot per split session, and a sub-session never
+// takes a slot from an unrelated session.
 export function selectPruneCandidates(
   sessions: SessionMetaWithScope[],
   criteria: PruneCriteria,
-): { candidates: SessionMetaWithScope[]; kept: number } {
+): { candidates: SessionMetaWithScope[]; kept: number; undated: string[] } {
   validatePruneCriteria(criteria);
-  const ordered = [...sessions].sort(
-    (a, b) => lastActivity(b) - lastActivity(a) || a.id.localeCompare(b.id),
+  const { byId, rootOf, members } = sessionTrees(sessions);
+  // The activity of a tree is that of its most recently active member. It is
+  // unverified only when no member has a readable record time.
+  const activity = new Map<string, number | null>();
+  for (const [root, ids] of members) {
+    const times = [...ids]
+      .map((id) => lastActivity(byId.get(id)!))
+      .filter((t): t is number => t !== null);
+    activity.set(root, times.length ? Math.max(...times) : null);
+  }
+  const distinct: SessionMetaWithScope[] = sessions.filter(
+    (s, i, all) => all.findIndex((o) => o.id === s.id) === i,
   );
-  const protectedIds = new Set<string>();
-  for (const session of ordered) {
-    if (criteria.keepLast === undefined || protectedIds.size >= criteria.keepLast) break;
-    protectedIds.add(session.id);
+  // Unverifiable time sorts last: it is never "old", so it never ranks above a dated session.
+  const ordered = distinct
+    .map((session) => ({ session, time: activity.get(rootOf(session.id)) ?? null }))
+    .sort((a, b) => (b.time ?? -1) - (a.time ?? -1) || a.session.id.localeCompare(b.session.id));
+
+  const protectedTrees = new Set<string>();
+  for (const { session } of ordered) {
+    if (criteria.keepLast === undefined || protectedTrees.size >= criteria.keepLast) break;
+    protectedTrees.add(rootOf(session.id));
   }
   const cutoff = criteria.olderThan;
-  const candidates = ordered.filter((session) => {
-    if (protectedIds.has(session.id)) return false;
-    return cutoff === undefined || lastActivity(session) < cutoff;
+  const selected = ordered.filter(({ session, time }) => {
+    if (protectedTrees.has(rootOf(session.id))) return false;
+    // --keep-last on its own removes every tree beyond the protected ones.
+    if (cutoff === undefined) return true;
+    // Age can only be applied to a session with a verifiable activity time.
+    return time !== null && time < cutoff;
   });
+  // A tree is removed as a whole, so it is listed once, by its root. The
+  // root may sit in either storage; the entry carries the scope of the row
+  // that represents it.
+  const seen = new Set<string>();
+  const candidates: SessionMetaWithScope[] = [];
+  for (const { session } of selected) {
+    const root = rootOf(session.id);
+    if (seen.has(root)) continue;
+    seen.add(root);
+    candidates.push(byId.get(root) as SessionMetaWithScope);
+  }
   return {
     candidates,
-    kept: new Set(sessions.map((s) => s.id)).size - new Set(candidates.map((s) => s.id)).size,
+    kept: distinct.length - new Set(candidates.flatMap((c) => [...(members.get(c.id) ?? [])])).size,
+    undated: [...members]
+      .filter(([, ids]) => [...ids].every((id) => lastActivity(byId.get(id)!) === null))
+      .map(([root]) => root),
   };
 }
 
@@ -105,9 +179,19 @@ export async function planPrune(
 ): Promise<PrunePlan> {
   validatePruneCriteria(criteria);
   const sessions = await listSessionsFromBothDirsAsync(options);
-  const { candidates } = selectPruneCandidates(sessions, criteria);
+  const { candidates, undated } = selectPruneCandidates(sessions, criteria);
+  const { byId, members } = sessionTrees(sessions);
   const entries: PrunePlanEntry[] = [];
-  const skipped: PruneSkip[] = [];
+  // A session whose age cannot be verified is reported, not silently ignored,
+  // so an operator sees why an old-looking directory was left alone.
+  const skipped: PruneSkip[] =
+    criteria.olderThan === undefined
+      ? []
+      : undated.map((id) => ({
+          id,
+          reason: "No record timestamps; cannot prove the session is old.",
+        }));
+  const roots = treeRoots(options);
   for (const session of candidates) {
     // A split session owns records in both storages; merging it is a separate,
     // explicit operation, so retention never touches it.
@@ -131,29 +215,75 @@ export async function planPrune(
       continue;
     }
     try {
-      const members = await lockedSessionMembers(session.id, { ...options, traceDir }, "delete");
-      const revisions = members.flatMap((m) =>
-        m.revision ? [{ ...m, revision: m.revision }] : [],
-      );
-      if (revisions.length !== members.length) {
-        skipped.push({
-          id: session.id,
-          reason: "Session tree could not be verified for deletion.",
-        });
+      // Eligibility and deletion revisions come from one locked snapshot: a
+      // session that receives records while this waits for the lock is seen
+      // here with its new activity time, not with the one taken at listing.
+      // The storage lock is not re-entrant, so the tree is resolved here rather
+      // than through `lockedSessionMembers`, which takes the same lock again.
+      const verified = await withStorageLocks(roots, async () => {
+        // Preview revisions: files under an active reservation still count.
+        const members = resolveSessionTree(
+          session.id,
+          { ...options, traceDir },
+          "delete",
+        ).members.map((member) => ({ ...member, revision: deletionRevision(member, true) }));
+        if (members.some((m) => !m.revision)) return { members, stillEligible: false };
+        // Re-derive eligibility from a fresh listing under the same lock; a
+        // sub-session recorded meanwhile, or a record written to this session,
+        // changes the tree's activity and may protect it.
+        const refreshed = await listSessionsFromBothDirsAsync(options);
+        const stillEligible = selectPruneCandidates(refreshed, criteria).candidates.some(
+          (c) => c.id === session.id,
+        );
+        return { members, stillEligible };
+      });
+      if (!verified.stillEligible) {
+        skipped.push({ id: session.id, reason: "Session activity changed while planning." });
         continue;
       }
       entries.push({
         id: session.id,
         traceDir,
-        updatedAt: session.updatedAt ?? null,
+        // The tree is as recent as its most recently active member.
+        updatedAt:
+          [...(members.get(session.id) ?? [])]
+            .map((id) => byId.get(id)?.updatedAt ?? byId.get(id)?.createdAt)
+            .filter((t): t is string => !!t)
+            .sort()
+            .pop() ?? null,
         reason: criteria.olderThan !== undefined ? "older-than" : "keep-last",
-        members: revisions,
+        members: verified.members.filter(
+          (m): m is SessionMember & { revision: string } => !!m.revision,
+        ),
       });
     } catch (err) {
       skipped.push({ id: session.id, reason: (err as Error).message });
     }
   }
-  return { entries, skipped, total: new Set(sessions.map((s) => s.id)).size };
+  const removedIds = [...new Set(entries.flatMap((e) => e.members.map((m) => m.id)))];
+  return {
+    entries,
+    skipped,
+    total: new Set(sessions.map((s) => s.id)).size,
+    removedIds,
+  };
+}
+
+/**
+ * Without an explicit --keep-last, refuse a plan that removes every session:
+ * an age filter alone must never empty the storage. `--keep-last 0` is an
+ * explicit request to keep nothing, so it is allowed through.
+ */
+export function assertPruneKeepsSomething(plan: PrunePlan, criteria: PruneCriteria): void {
+  if (criteria.keepLast !== undefined) return;
+  if (plan.removedIds.length && plan.removedIds.length >= plan.total) {
+    throw Object.assign(
+      new Error(
+        "This would remove every session. Pass --keep-last <n> to confirm how many to keep.",
+      ),
+      { statusCode: 400 },
+    );
+  }
 }
 
 export async function pruneSessions(
@@ -162,7 +292,19 @@ export async function pruneSessions(
 ): Promise<{ deleted: string[]; errors: { sessionId: string; error: string }[] }> {
   const deleted: string[] = [];
   const errors: { sessionId: string; error: string }[] = [];
-  for (const entry of plan.entries) {
+  // Each tree is removed once: a root whose sub-session is also a plan entry
+  // would otherwise fail its own revision check after the child was removed.
+  const covered = new Set<string>();
+  // Roots first: deleting a tree also removes every sub-session it covers.
+  const isCoveredElsewhere = (id: string) =>
+    plan.entries.some((other) => other.id !== id && other.members.some((m) => m.id === id));
+  const ordered = [...plan.entries].sort(
+    (a, b) => Number(isCoveredElsewhere(a.id)) - Number(isCoveredElsewhere(b.id)),
+  );
+  for (const entry of ordered) {
+    if (covered.has(entry.id)) continue;
+    covered.add(entry.id);
+    for (const member of entry.members) covered.add(member.id);
     try {
       await deleteSession(entry.id, {
         ...options,

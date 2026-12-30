@@ -58,7 +58,11 @@ export interface ImportedSessionInfo {
   newId?: string;
 }
 
-interface ImportOptions extends StoreOptions {
+export interface ImportOptions extends StoreOptions {
+  // Root of the other storage location. Its sessions are never modified; they
+  // only count as conflicts and are locked while the destination changes.
+  otherDir?: string;
+  // Former name of otherDir, kept so existing callers keep working.
   localDir?: string;
   conflictStrategy?: "prompt" | "rename" | "skip" | "overwrite";
 }
@@ -202,7 +206,7 @@ export async function importSessionZip(
   options?: ImportOptions,
 ): Promise<ImportResult> {
   const traceDir = resolveDir(options);
-  const local = options?.localDir;
+  const other = options?.otherDir ?? options?.localDir;
   mkdirSync(traceDir, { recursive: true });
   const tempDir = mkdtempSync(join(traceDir, ".temp-import-"));
   const backups = new Map<string, string>();
@@ -267,10 +271,10 @@ export async function importSessionZip(
 
     // Extraction and validation of the archive are independent of storage.
     // Keep conflict detection, reservation and rollback under the same locks.
-    return await withStorageLocks(local ? [traceDir, local] : [traceDir], () =>
+    return await withStorageLocks(other ? [traceDir, other] : [traceDir], () =>
       installSessions(
         traceDir,
-        local,
+        other,
         options?.conflictStrategy ?? "prompt",
         tempDir,
         metadata,
@@ -289,7 +293,7 @@ export async function importSessionZip(
 
 function installSessions(
   traceDir: string,
-  local: string | undefined,
+  other: string | undefined,
   strategy: NonNullable<ImportOptions["conflictStrategy"]>,
   tempDir: string,
   metadata: Map<string, ArchiveMetadata>,
@@ -297,13 +301,17 @@ function installSessions(
 ): ImportResult {
   const source = (id: string) => join(tempDir, "sessions", id);
   const reserved = new Set<string>();
-  const inProject = (id: string) =>
-    local && resolve(local) !== resolve(traceDir) && occupied(local, id);
+  // Whichever storage is the destination, a session in the other one is a
+  // conflict and is never written to.
+  const inOther = (id: string) =>
+    other && resolve(other) !== resolve(traceDir) && occupied(other, id);
   const count = (dir: string) =>
     safeReaddir(dir).filter((f) => /^\d+\.json$/.test(f)).length;
   const conflicts: ConflictInfo[] = [];
   for (const [id, meta] of metadata) {
-    const owner = inProject(id) ? local! : traceDir;
+    // A copy in the destination is the one overwrite would replace, so it
+    // is reported; a copy in the other storage is never written to.
+    const owner = occupied(traceDir, id) ? traceDir : inOther(id) ? other! : traceDir;
     const existing = join(owner, id);
     if (occupied(owner, id)) {
       conflicts.push({
@@ -338,12 +346,16 @@ function installSessions(
       let targetId = id;
       let actual: ImportedSessionInfo["strategy"] = "none";
       if (existing.has(id) && strategy === "overwrite") {
-        if (inProject(id))
+        if (inOther(id))
+          // An import never modifies the other storage.
           throw Object.assign(
             new Error(
-              "Cannot overwrite project session " +
+              "Cannot overwrite session " +
                 id +
-                ". Choose rename or skip.",
+                " stored in " +
+                other +
+                ". Only sessions in the destination storage can be overwritten." +
+                " Choose rename or skip.",
             ),
             { statusCode: 409 },
           );
@@ -365,7 +377,7 @@ function installSessions(
         try {
           if (
             reserved.has(dir) ||
-            inProject(targetId) ||
+            inOther(targetId) ||
             occupied(traceDir, targetId) ||
             (id !== targetId && metadata.has(targetId))
           ) {

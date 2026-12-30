@@ -15,8 +15,7 @@
     "build": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest watch",
-    "clean": "node ../../scripts/clean.mjs",
-    "lint": "eslint src --max-warnings=216 --config ../../eslint.config.mjs"
+    "clean": "node ../../scripts/clean.mjs"
   },
   "dependencies": {
     "@opencode-trace/core": "0.1.0",

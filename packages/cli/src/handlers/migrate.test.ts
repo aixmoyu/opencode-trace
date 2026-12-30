@@ -46,6 +46,7 @@ function plan(overrides: Record<string, unknown> = {}) {
     moves: [{ name: "1.json", size: 4096 }],
     keptTarget: ["metadata.json"],
     bytes: 4096,
+    metadata: { carried: [], conflicts: [] },
     ...overrides,
   };
 }
@@ -86,6 +87,30 @@ describe("cmdMigrate", () => {
       "  1.json  (4.0 KB)",
       "Dry run: nothing was moved.",
     ]);
+  });
+
+  it("prints the metadata merge decisions in the plan", async () => {
+    vi.mocked(store.planMigration).mockReturnValue(
+      plan({
+        metadata: {
+          carried: ["parentID", "trace_enabled"],
+          conflicts: [
+            { field: "title", source: "Global title", target: "Local title", kept: "target" },
+            { field: "trace_enabled", source: false, target: true, kept: "source" },
+          ],
+        },
+      }),
+    );
+    await cmdMigrate(["ses_a", "--to", "local", "--dry-run"]);
+    expect(log.mock.calls.map((c: unknown[]) => String(c[0]))).toEqual([
+      "ses_a: 1 file from global storage -> local",
+      "  1.json  (4.0 KB)",
+      "Metadata: carrying parentID, trace_enabled from global storage into the merged session.",
+      'Metadata conflict: title is "Global title" in global storage and "Local title" in local storage; keeping the local value.',
+      "Metadata conflict: trace_enabled is false in global storage and true in local storage; keeping the global value.",
+      "Dry run: nothing was moved.",
+    ]);
+    expect(store.migrateSession).not.toHaveBeenCalled();
   });
 
   it("refuses to move records without --yes when stdin is not a terminal", async () => {

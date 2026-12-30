@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  assertPruneKeepsSomething,
   lastActivity,
   planPrune,
   pruneSessions,
@@ -86,11 +87,11 @@ describe("validatePruneCriteria", () => {
 });
 
 describe("lastActivity", () => {
-  it("prefers updatedAt and treats unreadable stamps as oldest", () => {
+  it("prefers updatedAt and reports unreadable stamps as unknown", () => {
     expect(lastActivity({ updatedAt: iso(1), createdAt: iso(5) })).toBe(NOW - DAY);
     expect(lastActivity({ updatedAt: null, createdAt: iso(5) })).toBe(NOW - 5 * DAY);
-    expect(lastActivity({ updatedAt: "garbage", createdAt: null })).toBe(0);
-    expect(lastActivity({ updatedAt: null, createdAt: null })).toBe(0);
+    expect(lastActivity({ updatedAt: "garbage", createdAt: null })).toBeNull();
+    expect(lastActivity({ updatedAt: null, createdAt: null })).toBeNull();
   });
 });
 
@@ -124,12 +125,24 @@ describe("selectPruneCandidates", () => {
     expect(candidates.map((s) => s.id)).toEqual(["b"]);
   });
 
-  it("treats a session with no readable timestamps as oldest", () => {
+  it("never selects a session with no readable timestamps by age", () => {
     const { candidates } = selectPruneCandidates(
       [meta("undated", null as unknown as string), meta("recent", iso(1))],
-      { olderThan: NOW - DAY },
+      { olderThan: NOW + DAY },
     );
-    expect(candidates.map((s) => s.id)).toEqual(["undated"]);
+    // The dated session qualifies; the undated one is never proven old.
+    expect(candidates.map((s) => s.id)).toEqual(["recent"]);
+  });
+
+  it("orders sessions with no readable timestamps after dated ones for keep-last", () => {
+    const rows = [
+      meta("undated", null as unknown as string),
+      meta("older", iso(9)),
+      meta("newer", iso(1)),
+    ];
+    const { candidates } = selectPruneCandidates(rows, { keepLast: 1 });
+    // Dated trees are protected in order of activity; the undated tree ranks last.
+    expect(candidates.map((s) => s.id)).toEqual(["older", "undated"]);
   });
 
   it("returns nothing when keep-last covers every session", () => {
@@ -145,6 +158,68 @@ describe("selectPruneCandidates", () => {
 
 describe("planPrune / pruneSessions", () => {
   const opts = () => ({ globalDir, localDir });
+
+  it("protects a whole tree when any member is protected by keep-last", async () => {
+    const parent = session(globalDir, "parent", iso(60), iso(60));
+    const child = session(localDir, "child", iso(1), iso(1), { parentID: "parent" });
+    const other = session(globalDir, "other", iso(40), iso(40));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY, keepLast: 1 }, opts());
+
+    // The child is the most recent tree, so the parent is protected with it;
+    // the unrelated old tree is still removed.
+    expect(plan.entries.map((e) => e.id)).toEqual(["other"]);
+    expect(plan.removedIds).toEqual(["other"]);
+    const result = await pruneSessions(plan, opts());
+    expect(result).toEqual({ deleted: ["other"], errors: [] });
+    expect(existsSync(parent)).toBe(true);
+    expect(existsSync(child)).toBe(true);
+    expect(existsSync(other)).toBe(false);
+  });
+
+  it("lists and sizes a tree by every member it removes", async () => {
+    session(globalDir, "parent", iso(60), iso(60));
+    session(globalDir, "child", iso(40), iso(40), { parentID: "parent" });
+    session(globalDir, "newer", iso(1), iso(1));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+
+    expect(plan.entries.map((e) => e.id)).toEqual(["parent"]);
+    expect(plan.entries[0].members.map((m) => m.id).sort()).toEqual(["child", "parent"]);
+    // The tree's activity is that of its most recently active member.
+    expect(plan.entries[0].updatedAt).toBe(iso(40));
+    expect(plan.entries[0].members.map((m) => m.traceDir)).toEqual([globalDir, globalDir]);
+    expect(plan.removedIds.sort()).toEqual(["child", "parent"]);
+  });
+
+  it("refuses to remove every session unless --keep-last was given explicitly", async () => {
+    session(globalDir, "g", iso(40), iso(40));
+    session(localDir, "l", iso(40), iso(40));
+
+    const byAge = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(byAge.entries).toHaveLength(2);
+    expect(() => assertPruneKeepsSomething(byAge, { olderThan: NOW - 30 * DAY })).toThrow(
+      /--keep-last/,
+    );
+
+    const byCount = await planPrune({ keepLast: 0 }, opts());
+    expect(byCount.entries).toHaveLength(2);
+    expect(() => assertPruneKeepsSomething(byCount, { keepLast: 0 })).not.toThrow();
+  });
+
+  it("skips a directory that holds only control metadata", async () => {
+    const dir = join(globalDir, "ctl");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, "metadata.json"),
+      JSON.stringify({ trace_enabled: false, storage_preference: "local" }),
+    );
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped).toEqual([
+      { id: "ctl", reason: "No record timestamps; cannot prove the session is old." },
+    ]);
+    await pruneSessions(plan, opts());
+    expect(existsSync(dir)).toBe(true);
+  });
 
   it("removes only sessions older than the cutoff and keeps the rest", async () => {
     const oldDir = session(globalDir, "old", iso(40), iso(40));

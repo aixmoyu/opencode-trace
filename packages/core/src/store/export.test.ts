@@ -1,0 +1,188 @@
+/**
+ * @vitest-environment node
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import AdmZip from "adm-zip";
+
+// Passthrough spy: the real locks are still taken, the call records the roots.
+vi.mock("./lock.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lock.js")>();
+  return { ...actual, withStorageLocks: vi.fn(actual.withStorageLocks) };
+});
+
+import { withStorageLocks } from "./lock.js";
+import { importSessionZip } from "./export.js";
+
+let globalDir: string;
+let localDir: string;
+
+beforeEach(() => {
+  globalDir = mkdtempSync(join(tmpdir(), "ot-export-g-"));
+  localDir = mkdtempSync(join(tmpdir(), "ot-export-l-"));
+});
+
+afterEach(() => {
+  vi.mocked(withStorageLocks).mockClear();
+  rmSync(globalDir, { recursive: true, force: true });
+  rmSync(localDir, { recursive: true, force: true });
+});
+
+const CREATED = "2026-01-01T00:00:00.000Z";
+
+function record(purpose: string) {
+  return {
+    id: 1,
+    purpose,
+    requestAt: CREATED,
+    responseAt: CREATED,
+    request: { method: "POST", url: "http://x", headers: {}, body: null },
+    response: { status: 200, statusText: "OK", headers: {}, body: null },
+    error: null,
+  };
+}
+
+function seed(root: string, id: string, title: string) {
+  mkdirSync(join(root, id), { recursive: true });
+  writeFileSync(
+    join(root, id, "metadata.json"),
+    JSON.stringify({ sessionId: id, title, createdAt: CREATED }),
+  );
+  writeFileSync(join(root, id, "1.json"), JSON.stringify(record(title)));
+}
+
+function archive(id: string): Buffer {
+  const zip = new AdmZip();
+  zip.addFile(
+    `sessions/${id}/metadata.json`,
+    Buffer.from(JSON.stringify({ sessionId: id, title: "Archive", createdAt: CREATED })),
+  );
+  zip.addFile(`sessions/${id}/1.json`, Buffer.from(JSON.stringify(record("archive"))));
+  zip.addFile(
+    "manifest.json",
+    Buffer.from(
+      JSON.stringify({ exportedAt: CREATED, mainSession: id, sessions: [id], version: "1.0" }),
+    ),
+  );
+  return zip.toBuffer();
+}
+
+const title = (root: string, id: string) =>
+  JSON.parse(readFileSync(join(root, id, "metadata.json"), "utf8")).title;
+
+// Import into either storage with the other one as the second root.
+const directions = [
+  { name: "project", dest: () => localDir, other: () => globalDir },
+  { name: "global", dest: () => globalDir, other: () => localDir },
+];
+
+describe.each(directions)("importSessionZip into $name storage", (direction) => {
+  const dest = direction.dest;
+  const other = direction.other;
+
+  beforeEach(() => {
+    seed(other(), "same", "Existing");
+  });
+
+  it("reports a session in the other storage as a conflict and writes nothing", async () => {
+    const result = await importSessionZip(archive("same"), { traceDir: dest(), otherDir: other() });
+    expect(result).toEqual({
+      status: "conflict",
+      conflicts: [
+        {
+          sessionId: "same",
+          existing: { requestCount: 1, createdAt: CREATED },
+          importing: { requestCount: 1, createdAt: CREATED },
+        },
+      ],
+    });
+    expect(readdirSync(dest()).filter((name) => name === "same")).toEqual([]);
+    expect(title(other(), "same")).toBe("Existing");
+  });
+
+  it("renames the imported session and leaves the other storage untouched", async () => {
+    const result = await importSessionZip(archive("same"), {
+      traceDir: dest(),
+      otherDir: other(),
+      conflictStrategy: "rename",
+    });
+    expect(result.status).toBe("success");
+    expect(result.importedSessions).toEqual([
+      { sessionId: "same", requestCount: 1, strategy: "rename", newId: "same-imported" },
+    ]);
+    expect(existsSync(join(dest(), "same-imported", "1.json"))).toBe(true);
+    expect(existsSync(join(dest(), "same"))).toBe(false);
+    expect(title(other(), "same")).toBe("Existing");
+    expect(readdirSync(join(other(), "same")).sort()).toEqual(["1.json", "metadata.json"]);
+  });
+
+  it("skips a conflicting session without creating it in the destination", async () => {
+    const result = await importSessionZip(archive("same"), {
+      traceDir: dest(),
+      otherDir: other(),
+      conflictStrategy: "skip",
+    });
+    expect(result).toEqual({ status: "success", importedSessions: [] });
+    expect(existsSync(join(dest(), "same"))).toBe(false);
+    expect(title(other(), "same")).toBe("Existing");
+  });
+
+  it("refuses to overwrite a session that lives in the other storage", async () => {
+    await expect(
+      importSessionZip(archive("same"), {
+        traceDir: dest(),
+        otherDir: other(),
+        conflictStrategy: "overwrite",
+      }),
+    ).rejects.toThrow("Cannot overwrite session same stored in " + other());
+    expect(title(other(), "same")).toBe("Existing");
+    expect(existsSync(join(dest(), "same"))).toBe(false);
+  });
+
+  it("refuses to overwrite a session that lives in both storages", async () => {
+    seed(dest(), "same", "Old");
+    await expect(
+      importSessionZip(archive("same"), {
+        traceDir: dest(),
+        otherDir: other(),
+        conflictStrategy: "overwrite",
+      }),
+    ).rejects.toThrow("Cannot overwrite session same stored in " + other());
+    // The destination copy is left as it was.
+    expect(title(dest(), "same")).toBe("Old");
+    expect(title(other(), "same")).toBe("Existing");
+  });
+
+  it("locks both storage roots", async () => {
+    const importDir = dest();
+    const otherRoot = other();
+    await importSessionZip(archive("fresh"), { traceDir: importDir, otherDir: otherRoot });
+    expect(withStorageLocks).toHaveBeenCalledWith([importDir, otherRoot], expect.any(Function));
+    expect(existsSync(join(importDir, ".trace-lock"))).toBe(false);
+    expect(existsSync(join(otherRoot, ".trace-lock"))).toBe(false);
+  });
+
+  it("still accepts localDir as the other root", async () => {
+    const result = await importSessionZip(archive("same"), { traceDir: dest(), localDir: other() });
+    expect(result.status).toBe("conflict");
+  });
+
+  it("imports without touching a session that only the destination holds when no other root is given", async () => {
+    rmSync(join(other(), "same"), { recursive: true });
+    seed(dest(), "same", "Old");
+    const result = await importSessionZip(archive("fresh"), { traceDir: dest() });
+    expect(result.status).toBe("success");
+    expect(title(dest(), "same")).toBe("Old");
+    expect(withStorageLocks).toHaveBeenCalledWith([dest()], expect.any(Function));
+  });
+});

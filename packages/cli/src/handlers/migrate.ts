@@ -33,6 +33,7 @@ export async function cmdMigrate(args: string[]): Promise<void> {
   for (const { name, size } of plan.moves) {
     console.log(`  ${name}  (${formatBytes(size)})`);
   }
+  printMetadataMerge(plan.metadata, from, target);
 
   if (flags["dry-run"]) {
     console.log("Dry run: nothing was moved.");
@@ -58,6 +59,27 @@ export async function cmdMigrate(args: string[]): Promise<void> {
   } catch (err) {
     console.error(`Error: ${(err as Error).message}`);
     process.exit(1);
+  }
+}
+
+function printMetadataMerge(
+  metadata: {
+    carried: string[];
+    conflicts: { field: string; source: unknown; target: unknown; kept: "source" | "target" }[];
+  },
+  from: string,
+  target: string,
+): void {
+  if (metadata.carried.length > 0) {
+    console.log(
+      `Metadata: carrying ${metadata.carried.join(", ")} from ${from} storage into the merged session.`,
+    );
+  }
+  for (const { field, source, target: targetValue, kept } of metadata.conflicts) {
+    const winner = kept === "source" ? from : target;
+    console.log(
+      `Metadata conflict: ${field} is ${JSON.stringify(source)} in ${from} storage and ${JSON.stringify(targetValue)} in ${target} storage; keeping the ${winner} value.`,
+    );
   }
 }
 

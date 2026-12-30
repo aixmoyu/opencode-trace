@@ -44,16 +44,19 @@ afterEach(() => {
   rmSync(tempDir, { recursive: true, force: true });
 });
 
-function zip(name = "export.zip"): string {
+function zip(name = "export.zip", content = name): string {
   const file = join(tempDir, name);
-  writeFileSync(file, Buffer.from("zip"));
+  writeFileSync(file, Buffer.from(content));
   return file;
 }
 
 describe("cmdImport", () => {
   it("requires a ZIP file", async () => {
     await expect(cmdImport([])).rejects.toThrow("exit_1");
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("Specify a ZIP export file"));
+    expect(errSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Specify at least one ZIP export file"),
+    );
+    expect(importMock).not.toHaveBeenCalled();
   });
 
   it("rejects an invalid conflict strategy", async () => {
@@ -84,7 +87,7 @@ describe("cmdImport", () => {
     await expect(cmdImport([file])).rejects.toThrow("exit_1");
     expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
       traceDir: GLOBAL_TRACE_DIR,
-      localDir: LOCAL_TRACE_DIR,
+      otherDir: LOCAL_TRACE_DIR,
       conflictStrategy: "prompt",
     });
     expect(logSpy).toHaveBeenCalledWith("Conflicting sessions (nothing was imported):");
@@ -108,7 +111,7 @@ describe("cmdImport", () => {
     await cmdImport([file, "--on-conflict", "rename"]);
     expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
       traceDir: GLOBAL_TRACE_DIR,
-      localDir: LOCAL_TRACE_DIR,
+      otherDir: LOCAL_TRACE_DIR,
       conflictStrategy: "rename",
     });
     expect(logSpy).toHaveBeenCalledWith("ses_a  (4 requests, none)");
@@ -116,15 +119,120 @@ describe("cmdImport", () => {
     expect(logSpy).toHaveBeenCalledWith("Imported 2 sessions.");
   });
 
-  it("imports into project storage with --to local", async () => {
+  it("--to local imports into project storage and checks the global storage as the other root", async () => {
     const file = zip();
     importMock.mockResolvedValue({ status: "success", importedSessions: [] });
     await cmdImport([file, "--to", "local"]);
     expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
       traceDir: LOCAL_TRACE_DIR,
-      localDir: LOCAL_TRACE_DIR,
+      otherDir: GLOBAL_TRACE_DIR,
       conflictStrategy: "prompt",
     });
     expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions to project storage.");
+  });
+
+  it("the default destination checks the project storage as the other root", async () => {
+    const file = zip();
+    importMock.mockResolvedValue({ status: "success", importedSessions: [] });
+    await cmdImport([file, "--to", "global"]);
+    expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
+      traceDir: GLOBAL_TRACE_DIR,
+      otherDir: LOCAL_TRACE_DIR,
+      conflictStrategy: "prompt",
+    });
+    expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions.");
+  });
+
+  it("imports every file in order and summarizes each one", async () => {
+    const a = zip("a.zip", "aaa");
+    const b = zip("b.zip", "bbb");
+    importMock.mockResolvedValue({ status: "success", importedSessions: [] });
+    await cmdImport([a, b]);
+    expect(importMock).toHaveBeenCalledTimes(2);
+    const contents = importMock.mock.calls.map(([buffer]: [Buffer]) => buffer.toString());
+    expect(contents).toEqual(["aaa", "bbb"]);
+    expect(logSpy).toHaveBeenCalledWith(`${a}:`);
+    expect(logSpy).toHaveBeenCalledWith(`${b}:`);
+    expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions from 2 files.");
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing file, still imports the others and exits 1", async () => {
+    const a = zip("a.zip", "aaa");
+    const missing = join(tempDir, "missing.zip");
+    importMock.mockResolvedValue({
+      status: "success",
+      importedSessions: [{ sessionId: "ses_a", requestCount: 1, strategy: "none" }],
+    });
+    await expect(cmdImport([a, missing])).rejects.toThrow("exit_1");
+    expect(importMock).toHaveBeenCalledTimes(1);
+    const [[firstBuffer]]: [[Buffer]] = importMock.mock.calls;
+    expect(firstBuffer.toString()).toBe("aaa");
+    expect(errSpy).toHaveBeenCalledWith(`Error: File not found: ${missing}`);
+    expect(logSpy).toHaveBeenCalledWith("Imported 1 session from 1 of 2 files. 1 file failed.");
+  });
+
+  it("reports a file that fails to import and continues with the next file", async () => {
+    const a = zip("a.zip", "aaa");
+    const b = zip("b.zip", "bbb");
+    importMock.mockRejectedValueOnce(new Error("Invalid ZIP archive")).mockResolvedValueOnce({
+      status: "success",
+      importedSessions: [{ sessionId: "ses_b", requestCount: 2, strategy: "none" }],
+    });
+    await expect(cmdImport([a, b])).rejects.toThrow("exit_1");
+    expect(importMock).toHaveBeenCalledTimes(2);
+    expect(errSpy).toHaveBeenCalledWith(`Error: ${a}: Invalid ZIP archive`);
+    expect(logSpy).toHaveBeenCalledWith("ses_b  (2 requests, none)");
+    expect(logSpy).toHaveBeenCalledWith("Imported 1 session from 1 of 2 files. 1 file failed.");
+  });
+
+  it("imports nothing from a conflicting file under the prompt strategy and exits 1", async () => {
+    const a = zip("a.zip", "aaa");
+    const b = zip("b.zip", "bbb");
+    importMock
+      .mockResolvedValueOnce({
+        status: "conflict",
+        conflicts: [
+          {
+            sessionId: "ses_dup",
+            existing: { requestCount: 3, createdAt: "2026-01-01T00:00:00.000Z" },
+            importing: { requestCount: 5, createdAt: "2025-01-01T00:00:00.000Z" },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        status: "success",
+        importedSessions: [{ sessionId: "ses_b", requestCount: 2, strategy: "none" }],
+      });
+    await expect(cmdImport([a, b])).rejects.toThrow("exit_1");
+    expect(importMock).toHaveBeenCalledTimes(2);
+    expect(logSpy).toHaveBeenCalledWith("Conflicting sessions (nothing was imported):");
+    expect(logSpy).toHaveBeenCalledWith(
+      "  ses_dup  existing: 3 requests since 2026-01-01T00:00:00.000Z; archive: 5 requests from 2025-01-01T00:00:00.000Z",
+    );
+    expect(logSpy).toHaveBeenCalledWith(
+      "Re-run with --on-conflict rename|skip|overwrite to resolve.",
+    );
+    expect(logSpy).toHaveBeenCalledWith("ses_b  (2 requests, none)");
+    expect(logSpy).toHaveBeenCalledWith(
+      "Imported 1 session from 1 of 2 files. 1 file reported conflicts.",
+    );
+  });
+
+  it("rejects unknown options and options without a value before importing anything", async () => {
+    const file = zip();
+    await expect(cmdImport([file, "--bogus"])).rejects.toThrow("exit_1");
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("Error: Unknown option: --bogus"));
+    await expect(cmdImport([file, "--to"])).rejects.toThrow("exit_1");
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("Error: Missing value for --to"));
+    expect(importMock).not.toHaveBeenCalled();
+  });
+
+  it("imports each file only once", async () => {
+    const file = zip();
+    importMock.mockResolvedValue({ status: "success", importedSessions: [] });
+    await cmdImport([file, file]);
+    expect(importMock).toHaveBeenCalledTimes(1);
   });
 });
