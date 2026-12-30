@@ -223,7 +223,7 @@ describe("record/control - listRecordings 边界", () => {
   });
 
   test("listRecordings 返回 startedAt 信息", async () => {
-    const sessionId = await startRecording(undefined, testDir);
+    await startRecording(undefined, testDir);
 
     const recordings = listRecordings(testDir);
     expect(recordings).toHaveLength(1);

@@ -22,7 +22,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 // Splits the element before it (the primary pane) from the element after it.
 // The size is in CSS pixels along the drag axis; null means the layout default.
@@ -111,8 +111,7 @@ function up(e?: PointerEvent) {
   dragging.value = false;
   document.removeEventListener("pointerup", up, true);
   document.body.classList.remove("resize-x", "resize-y");
-  if (e && el.value?.hasPointerCapture?.(e.pointerId))
-    el.value.releasePointerCapture(e.pointerId);
+  if (e && el.value?.hasPointerCapture?.(e.pointerId)) el.value.releasePointerCapture(e.pointerId);
 }
 function key(e: KeyboardEvent) {
   measure();

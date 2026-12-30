@@ -9,7 +9,9 @@ export function useTheme() {
       if (saved) {
         theme.value = saved;
       }
-    } catch {}
+    } catch {
+      // Storage is unavailable (private mode, quota): keep the default theme.
+    }
     applyTheme();
   }
 
@@ -21,7 +23,9 @@ export function useTheme() {
     theme.value = theme.value === "dark" ? "light" : "dark";
     try {
       localStorage.setItem("ot-theme", theme.value);
-    } catch {}
+    } catch {
+      // Storage is unavailable: the choice just won't persist.
+    }
     applyTheme();
   }
 

@@ -524,12 +524,13 @@ describe("AsyncWriteQueue.safeRename retry logging", () => {
         throw makeErrnoError("EPERM", "EPERM: operation not permitted");
       });
 
-    const errorSpy = vi.spyOn(logger, "error");
+    vi.spyOn(logger, "error");
 
     queue.enqueue("retry-log-fallback", 1, makeRecord(1, "retry-log-fallback"));
     await queue.flush();
 
     expect(renameSpy).toHaveBeenCalledTimes(3);
+    const errorSpy = vi.mocked(logger.error);
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining("Write failed"),
       expect.any(Object),
@@ -581,6 +582,10 @@ describe("AsyncWriteQueue.close()", () => {
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining("enqueue after close"),
       expect.any(Object),
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Write failed, saved to fallback",
+      expect.objectContaining({ error: "Queue is closed" }),
     );
 
     const fallbackDir = join(tempDir, "fallback");

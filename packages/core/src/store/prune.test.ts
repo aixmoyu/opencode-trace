@@ -1,0 +1,244 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  lastActivity,
+  planPrune,
+  pruneSessions,
+  selectPruneCandidates,
+  validatePruneCriteria,
+  estimateSessionBytes,
+  type PruneCriteria,
+} from "./prune.js";
+import type { SessionMetaWithScope } from "./read.js";
+
+let globalDir: string;
+let localDir: string;
+
+beforeEach(() => {
+  globalDir = mkdtempSync(join(tmpdir(), "prune-global-"));
+  localDir = mkdtempSync(join(tmpdir(), "prune-local-"));
+});
+
+afterEach(() => {
+  rmSync(globalDir, { recursive: true, force: true });
+  rmSync(localDir, { recursive: true, force: true });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse("2026-12-29T00:00:00.000Z");
+
+function meta(
+  id: string,
+  updatedAt: string,
+  scope: "global" | "local" = "global",
+): SessionMetaWithScope {
+  return { id, scope, requestCount: 1, createdAt: updatedAt, updatedAt };
+}
+
+// A record file is all the listing needs: requestAt/responseAt drive the age.
+function session(
+  root: string,
+  id: string,
+  requestAt: string,
+  responseAt: string,
+  extra: Record<string, string> = {},
+) {
+  const dir = join(root, id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "1.json"),
+    JSON.stringify({
+      id: 1,
+      requestAt,
+      responseAt,
+      request: { url: "https://api.anthropic.com/v1/messages", method: "POST" },
+      response: null,
+      purpose: "primary",
+      error: null,
+    }),
+  );
+  writeFileSync(join(dir, "metadata.json"), JSON.stringify({ sessionId: id, ...extra }));
+  return dir;
+}
+
+function iso(daysAgo: number) {
+  return new Date(NOW - daysAgo * DAY).toISOString();
+}
+
+describe("validatePruneCriteria", () => {
+  it("requires at least one criterion", () => {
+    expect(() => validatePruneCriteria({})).toThrow("--older-than or --keep-last");
+  });
+
+  it("rejects non-positive timestamps and negative counts", () => {
+    expect(() => validatePruneCriteria({ olderThan: 0 })).toThrow("positive timestamp");
+    expect(() => validatePruneCriteria({ olderThan: Number.NaN })).toThrow("positive timestamp");
+    expect(() => validatePruneCriteria({ keepLast: -1 })).toThrow("non-negative integer");
+    expect(() => validatePruneCriteria({ keepLast: 1.5 })).toThrow("non-negative integer");
+  });
+
+  it("accepts keep-last of zero and a valid timestamp", () => {
+    expect(() => validatePruneCriteria({ keepLast: 0 })).not.toThrow();
+    expect(() => validatePruneCriteria({ olderThan: NOW })).not.toThrow();
+  });
+});
+
+describe("lastActivity", () => {
+  it("prefers updatedAt and treats unreadable stamps as oldest", () => {
+    expect(lastActivity({ updatedAt: iso(1), createdAt: iso(5) })).toBe(NOW - DAY);
+    expect(lastActivity({ updatedAt: null, createdAt: iso(5) })).toBe(NOW - 5 * DAY);
+    expect(lastActivity({ updatedAt: "garbage", createdAt: null })).toBe(0);
+    expect(lastActivity({ updatedAt: null, createdAt: null })).toBe(0);
+  });
+});
+
+describe("selectPruneCandidates", () => {
+  const rows = [meta("old", iso(40)), meta("recent", iso(1)), meta("middle", iso(10))];
+
+  it("selects only sessions older than the cutoff", () => {
+    const { candidates, kept } = selectPruneCandidates(rows, { olderThan: NOW - 30 * DAY });
+    expect(candidates.map((s) => s.id)).toEqual(["old"]);
+    expect(kept).toBe(2);
+  });
+
+  it("keeps the N most recent sessions regardless of age", () => {
+    const { candidates, kept } = selectPruneCandidates(rows, { keepLast: 1 });
+    expect(candidates.map((s) => s.id).sort()).toEqual(["middle", "old"]);
+    expect(kept).toBe(1);
+  });
+
+  it("combines both criteria", () => {
+    const { candidates } = selectPruneCandidates(rows, {
+      olderThan: NOW - 5 * DAY,
+      keepLast: 1,
+    });
+    expect(candidates.map((s) => s.id).sort()).toEqual(["middle", "old"]);
+  });
+
+  it("counts a split session once for keep-last", () => {
+    const split = [meta("a", iso(1)), meta("a", iso(1), "local"), meta("b", iso(2))];
+    const { candidates, kept } = selectPruneCandidates(split, { keepLast: 1 });
+    expect(kept).toBe(1);
+    expect(candidates.map((s) => s.id)).toEqual(["b"]);
+  });
+
+  it("treats a session with no readable timestamps as oldest", () => {
+    const { candidates } = selectPruneCandidates(
+      [meta("undated", null as unknown as string), meta("recent", iso(1))],
+      { olderThan: NOW - DAY },
+    );
+    expect(candidates.map((s) => s.id)).toEqual(["undated"]);
+  });
+
+  it("returns nothing when keep-last covers every session", () => {
+    const { candidates, kept } = selectPruneCandidates(rows, { keepLast: 10 });
+    expect(candidates).toEqual([]);
+    expect(kept).toBe(3);
+  });
+
+  it("rejects empty criteria", () => {
+    expect(() => selectPruneCandidates(rows, {} as PruneCriteria)).toThrow();
+  });
+});
+
+describe("planPrune / pruneSessions", () => {
+  const opts = () => ({ globalDir, localDir });
+
+  it("removes only sessions older than the cutoff and keeps the rest", async () => {
+    const oldDir = session(globalDir, "old", iso(40), iso(40));
+    const newDir = session(globalDir, "new", iso(2), iso(2));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+
+    expect(plan.total).toBe(2);
+    expect(plan.entries.map((e) => e.id)).toEqual(["old"]);
+    expect(plan.entries[0].reason).toBe("older-than");
+    expect(plan.skipped).toEqual([]);
+    expect(plan.entries[0].members[0].revision).toMatch(/^[a-f0-9]{64}$/);
+
+    const result = await pruneSessions(plan, opts());
+    expect(result).toEqual({ deleted: ["old"], errors: [] });
+    expect(existsSync(oldDir)).toBe(false);
+    expect(existsSync(newDir)).toBe(true);
+  });
+
+  it("removes local sessions from the project storage", async () => {
+    const dir = session(localDir, "local-old", iso(40), iso(40));
+    session(globalDir, "global-new", iso(1), iso(1));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries.map((e) => [e.id, e.traceDir])).toEqual([["local-old", localDir]]);
+    await pruneSessions(plan, opts());
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("skips a session split across both storages", async () => {
+    const g = session(globalDir, "split", iso(40), iso(40));
+    const l = session(localDir, "split", iso(40), iso(40));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped.map((s) => s.id)).toEqual(["split"]);
+    expect(plan.skipped[0].reason).toMatch(/migrate/i);
+    await pruneSessions(plan, opts());
+    expect(existsSync(g)).toBe(true);
+    expect(existsSync(l)).toBe(true);
+  });
+
+  it("skips a session with an active recording reservation", async () => {
+    const dir = session(globalDir, "busy", iso(40), iso(40));
+    writeFileSync(join(dir, "2.pending"), String(process.pid));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped[0]).toMatchObject({ id: "busy" });
+    expect(plan.skipped[0].reason).toMatch(/reservation/i);
+    await pruneSessions(plan, opts());
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("refuses to delete a session whose tree changed after planning", async () => {
+    const dir = session(globalDir, "parent", iso(40), iso(40));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toHaveLength(1);
+    // A sub-session appears between plan and execute: the revision no longer matches.
+    session(globalDir, "child", iso(40), iso(40), { parentID: "parent" });
+    const result = await pruneSessions(plan, opts());
+    expect(result.deleted).toEqual([]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0].error).toMatch(/tree changed/i);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("keeps everything when nothing matches", async () => {
+    session(globalDir, "new", iso(1), iso(1));
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(await pruneSessions(plan, opts())).toEqual({ deleted: [], errors: [] });
+  });
+
+  it("prunes by count when no age is given", async () => {
+    session(globalDir, "a", iso(3), iso(3));
+    session(globalDir, "b", iso(2), iso(2));
+    session(globalDir, "c", iso(1), iso(1));
+    const plan = await planPrune({ keepLast: 2 }, opts());
+    expect(plan.entries.map((e) => e.id)).toEqual(["a"]);
+    expect(plan.entries[0].reason).toBe("keep-last");
+    await pruneSessions(plan, opts());
+    expect(existsSync(join(globalDir, "a"))).toBe(false);
+    expect(existsSync(join(globalDir, "b"))).toBe(true);
+  });
+});
+
+describe("estimateSessionBytes", () => {
+  it("counts record, stream and cache files but not metadata", () => {
+    const dir = session(globalDir, "size", iso(1), iso(1));
+    const recordBytes = Buffer.byteLength(readFileSync(join(dir, "1.json"), "utf8"));
+    writeFileSync(join(dir, "1.sse"), "x".repeat(10));
+    writeFileSync(join(dir, "1.parsed"), "y".repeat(7));
+    writeFileSync(join(dir, "timeline.ndjson"), "{}");
+    expect(estimateSessionBytes(globalDir, "size")).toBe(recordBytes + 17);
+  });
+
+  it("returns zero for a missing session", () => {
+    expect(estimateSessionBytes(globalDir, "missing")).toBe(0);
+  });
+});

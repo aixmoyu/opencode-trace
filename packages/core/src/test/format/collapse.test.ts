@@ -6,7 +6,6 @@ import type {
 import {
   getBlockId,
   writeBlockFile,
-  type BlockFile,
 } from "../../format/collapse.js";
 import type { Block } from "../../parse/types.js";
 
@@ -119,7 +118,7 @@ describe("writeBlockFile", () => {
 });
 
 import type { Entry } from "../../parse/types.js";
-import { writeEntryFile, type EntryFile } from "../../format/collapse.js";
+import { writeEntryFile } from "../../format/collapse.js";
 
 describe("writeEntryFile", () => {
   it("should generate JSON entry file for sys", () => {
@@ -157,8 +156,6 @@ describe("writeEntryFile", () => {
 
 import {
   collapseBlocksInEntry,
-  type CollapsedEntry,
-  type XMLRef,
 } from "../../format/collapse.js";
 
 describe("collapseBlocksInEntry", () => {
@@ -245,7 +242,6 @@ describe("collapseBlocksInEntry", () => {
 import type { Conversation } from "../../parse/types.js";
 import {
   collapseConversation,
-  type CollapsedConversation,
 } from "../../format/collapse.js";
 
 describe("collapseConversation", () => {
@@ -355,11 +351,10 @@ describe("collapseConversation", () => {
   });
 });
 
-import type { Delta, EntryDelta } from "../../query/types.js";
+import type { Delta } from "../../query/types.js";
 import {
   collapseDelta,
   collapseDeltas,
-  type CollapsedDelta,
 } from "../../format/collapse.js";
 
 describe("collapseDelta", () => {

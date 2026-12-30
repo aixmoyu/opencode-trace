@@ -6,7 +6,6 @@ import type {
   Delta,
   EntryDelta,
   SessionMetadata,
-  TokenUsage,
   LatencyStats,
   DurationStats,
   TimelineRecord,

@@ -221,7 +221,7 @@ export async function importSessionZip(
     } catch (error) {
       if ((error as Error).message === "Expanded ZIP exceeds 512 MiB")
         throw error;
-      throw new Error("Invalid ZIP archive");
+      throw new Error("Invalid ZIP archive", { cause: error });
     }
     const manifestPath = join(tempDir, "manifest.json");
     if (!existsSync(manifestPath))
@@ -279,7 +279,7 @@ export async function importSessionZip(
     );
   } catch (error) {
     if (error instanceof SyntaxError)
-      throw new Error("Invalid JSON in session archive");
+      throw new Error("Invalid JSON in session archive", { cause: error });
     throw error;
   } finally {
     // Leave backups for recovery if a rollback itself failed.

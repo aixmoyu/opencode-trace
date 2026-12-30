@@ -78,7 +78,7 @@ export function detectAndParse(record: TraceRecord): Conversation {
 
   const reqParsed = parser.parseRequest(reqBody);
 
-  let responseMsgs: Entry[] = [];
+  let responseMsgs: Entry[];
   let responseModel: string | null | undefined;
   let responseUsage = reqParsed.usage;
 

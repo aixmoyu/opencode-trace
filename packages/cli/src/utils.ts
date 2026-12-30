@@ -54,6 +54,40 @@ export function inRange(reqId: number, range: RequestRange | null): boolean {
   return true;
 }
 
+const DURATION_UNITS: Record<string, number> = {
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+  w: 604_800_000,
+};
+
+// "30d", "12h", "2w", "90m" → milliseconds. Throws on anything else so callers
+// can turn it into a usage error instead of a silent zero.
+export function parseDuration(input: string): number {
+  const match = /^(\d+)\s*([smhdw])$/.exec(input.trim());
+  if (!match) {
+    throw new Error(
+      `Invalid duration: ${input}. Expected <number><unit>, e.g. 30d, 12h, 2w`,
+    );
+  }
+  const amount = Number(match[1]);
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error(`Invalid duration: ${input}. The amount must be a positive integer.`);
+  }
+  const ms = amount * DURATION_UNITS[match[2]];
+  if (!Number.isSafeInteger(ms)) {
+    throw new Error(`Invalid duration: ${input}. The value is too large.`);
+  }
+  return ms;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function parseFlags(argv: string[]): ParsedFlags {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
@@ -107,6 +141,23 @@ export function parseFlags(argv: string[]): ParsedFlags {
       flags.collapseBlocks = argv[++i];
     } else if (arg === "--repair") {
       flags.repair = true;
+    } else if (arg === "--older-than" && i + 1 < argv.length) {
+      flags["older-than"] = argv[++i];
+    } else if (arg === "--keep-last" && i + 1 < argv.length) {
+      flags["keep-last"] = argv[++i];
+    } else if (arg === "--dry-run") {
+      flags["dry-run"] = true;
+    } else if (arg === "--yes" || arg === "-y") {
+      flags.yes = true;
+    } else if (arg === "--to" && i + 1 < argv.length) {
+      const val = argv[++i];
+      if (val !== "global" && val !== "local") {
+        console.error(`Error: Invalid --to value: ${val}. Valid: global, local`);
+        process.exit(1);
+      }
+      flags.to = val;
+    } else if (arg === "--on-conflict" && i + 1 < argv.length) {
+      flags["on-conflict"] = argv[++i];
     } else if (!arg.startsWith("-")) {
       positional.push(arg);
     }

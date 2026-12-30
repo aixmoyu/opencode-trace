@@ -57,7 +57,6 @@ import { computed, ref } from "vue";
 import {
   BLOCK_DEFS,
   formatJsonLines,
-  formatXmlLines,
   renderContent,
 } from "../utils/block-defs";
 import { marked } from "marked";

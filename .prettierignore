@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.opencode/
+docs/
+package-lock.json
+packages/viewer/src/frontend/public/
+# Generated at build time by scripts/sync-version.mjs
+packages/*/src/version.ts

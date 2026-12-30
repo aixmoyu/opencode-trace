@@ -642,7 +642,7 @@ export class TracePlugin {
     const userHome = homedir();
     return sanitizePath(stack, userHome)
       .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, "[IP]")
-      .replace(/:\d{4,5}(?=[\/\\\s]|$)/g, ":[PORT]");
+      .replace(/:\d{4,5}(?=[/\\\s]|$)/g, ":[PORT]");
   }
 
   private createTraceRecord(

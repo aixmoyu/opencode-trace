@@ -27,7 +27,9 @@ async function waitForFile(
           JSON.parse(content);
           return;
         }
-      } catch {}
+      } catch {
+        // expected: this write must fail
+      }
     }
     if (Date.now() - startTime > timeoutMs) {
       throw new Error(
@@ -125,7 +127,7 @@ describe("TracePlugin", () => {
       body: JSON.stringify({ test: true }),
     });
 
-    const response = await plugin.tracedFetch(request);
+    await plugin.tracedFetch(request);
 
     const filePath = join(tempDir, sessionId, "1.json");
     await waitForFile(filePath, 5000);
@@ -795,7 +797,9 @@ describe("TracePlugin - buildTimelineEntry provider & token extraction", () => {
         if (firstLine) {
           try {
             return JSON.parse(firstLine);
-          } catch {}
+          } catch {
+        // expected: this write must fail
+      }
         }
       }
       await new Promise((r) => setTimeout(r, 10));

@@ -1,7 +1,6 @@
 import { chatUsage } from "./usage.js";
 import type { Parser, Conversation, Entry, Block } from "./types.js";
 import {
-  generateId,
   createSysEntry,
   createToolEntry,
   createMsgEntry,

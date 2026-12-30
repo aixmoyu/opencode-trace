@@ -35,7 +35,9 @@ async function waitForFile(
           JSON.parse(content);
           return;
         }
-      } catch {}
+      } catch {
+        // expected: this write must fail
+      }
     }
     if (Date.now() - startTime > timeoutMs) {
       throw new Error(
@@ -201,7 +203,7 @@ describe("Stream request detection", () => {
     const init = {
       body: "not valid json",
     };
-    let isStream = false;
+    let isStream: boolean;
     try {
       isStream = JSON.parse(init.body ?? "{}")?.stream === true;
     } catch {
@@ -1517,8 +1519,8 @@ describe("Plugin - command.execute.before prompt error handling", () => {
 
 test("V2 captures concurrent HTTP exchanges by request identity and leaves host fetch untouched", async () => {
   const original = globalThis.fetch;
-  const hooks: Record<string, (event: any) => Promise<void>> = {};
-  const tools: Record<string, { execute: (args: {}, ctx: { sessionID: string }) => Promise<{ content: string }> }> = {};
+  const hooks: Record<string, (event: unknown) => Promise<void>> = {};
+  const tools: Record<string, { execute: (args: Record<string, never>, ctx: { sessionID: string }) => Promise<{ content: string }> }> = {};
   let command!: { execute: (input: { sessionID: string; prompt: { text: string } }) => Promise<void> };
   const synthetic = vi.fn();
   const showForm = vi.fn();
@@ -1530,8 +1532,8 @@ test("V2 captures concurrent HTTP exchanges by request identity and leaves host 
       form: { create: showForm },
       get: async () => ({ title: "My session", location: { directory: testDir }, time: { created: 1 } }),
     },
-    command: { transform: (fn: Function) => fn({ add: (value: typeof command) => { command = value; } }) },
-    tool: { transform: (fn: Function) => fn({ add: (tool: any) => { tools[tool.name] = tool; } }) },
+    command: { transform: (fn: (input: { add: (value: typeof command) => void }) => unknown) => fn({ add: (value) => { command = value; } }) },
+    tool: { transform: (fn: (input: { add: (tool: { name: string }) => unknown }) => unknown) => fn({ add: (tool) => { tools[tool.name] = tool as never; } }) },
   };
   const setup = () => entrypoint.setup(ctx as unknown as Parameters<typeof entrypoint.setup>[0]);
   const stop = await setup();

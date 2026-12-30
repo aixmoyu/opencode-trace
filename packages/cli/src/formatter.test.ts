@@ -33,8 +33,10 @@ beforeEach(() => {
   exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
     throw new Error(`exit_${code}`);
   }) as never);
+  expect(exitSpy).toBeDefined(); // keeps process.exit from ending vitest
   logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
   errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(errSpy).toBeDefined();
 });
 
 afterEach(() => {

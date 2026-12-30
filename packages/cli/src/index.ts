@@ -6,6 +6,10 @@ import { cmdList } from "./handlers/list.js";
 import { cmdShow } from "./handlers/show.js";
 import { cmdExport } from "./handlers/export.js";
 import { cmdViewer } from "./handlers/viewer.js";
+import { cmdPrune } from "./handlers/prune.js";
+import { cmdDelete } from "./handlers/delete.js";
+import { cmdImport } from "./handlers/import.js";
+import { cmdMigrate } from "./handlers/migrate.js";
 import { VERSION } from "./version.js";
 
 function help(): void {
@@ -54,6 +58,21 @@ Commands:
                                   --collapse-blocks: block types (text,thinking,td,tc,tr,image,other)
   viewer [options]                Start web viewer
                                   Options: --port <num>, --no-open
+  prune --older-than <dur> [--keep-last <n>] [--dry-run] [--yes]
+                                   Delete old sessions to reclaim disk space
+                                   --older-than: age threshold, e.g. 30d, 12h, 2w
+                                   --keep-last: always keep the N most recent sessions
+                                   --dry-run: only show what would be deleted
+                                   --yes: skip the confirmation prompt
+  delete <session-id>... [--yes]  Delete sessions and their sub-sessions
+  import <file.zip> [--to global|local] [--on-conflict prompt|rename|skip|overwrite]
+                                   Restore a ZIP exported by \`export\` or the viewer
+                                   --on-conflict prompt: report conflicts and import nothing (default)
+  migrate <session-id> --to global|local [--dry-run] [--yes]
+                   Merge records split between global and project storage
+                   --to: which storage keeps the merged session
+                   --dry-run: only show what would be moved
+                   --yes: skip the confirmation prompt
   help                            Show this help message
  `);
 }
@@ -65,7 +84,7 @@ async function main() {
   if (!command) {
     console.error("Usage: opencode-trace <command> [options]");
     console.error(
-      "Commands: enable, disable, status, list, show, export",
+      "Commands: enable, disable, status, list, show, export, prune, delete, import, migrate",
     );
     process.exit(1);
   }
@@ -103,6 +122,18 @@ async function main() {
       break;
     case "viewer":
       await cmdViewer(handlerArgs);
+      break;
+    case "prune":
+      await cmdPrune(handlerArgs);
+      break;
+    case "delete":
+      await cmdDelete(handlerArgs);
+      break;
+    case "import":
+      await cmdImport(handlerArgs);
+      break;
+    case "migrate":
+      await cmdMigrate(handlerArgs);
       break;
     case "help":
       help();

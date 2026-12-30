@@ -35,7 +35,7 @@
       :active="currentEvent?.key"
       :matches="matches"
       :hover="hover"
-      :height="chartHeight"
+      :height="chartHeight ?? undefined"
       @hover="hover = $event"
       @pick="jump"
       @focus="focus = $event"
@@ -666,7 +666,9 @@ function stored(key: string) {
     try {
       if (value == null) localStorage.removeItem(key);
       else localStorage.setItem(key, String(value));
-    } catch {}
+    } catch {
+      // Storage is unavailable: the size just won't persist.
+    }
   });
   return size;
 }

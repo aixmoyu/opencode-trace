@@ -1001,9 +1001,10 @@ describe("Viewer regression scenarios", () => {
       (await viewer.app!.inject("/api/trace/status")).json().globalEnabled,
     ).toBe(false);
     for (const enabled of [true, false]) {
-      const result = await viewer.app!.inject(
-        "/api/trace/" + (enabled ? "enable" : "disable"),
-      );
+      const result = await viewer.app!.inject({
+        method: "POST",
+        url: "/api/trace/" + (enabled ? "enable" : "disable"),
+      });
       expect(result.json()).toEqual({ success: true, globalEnabled: enabled });
       expect(
         JSON.parse(readFileSync(config, "utf8")).global_trace_enabled,

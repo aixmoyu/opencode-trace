@@ -26,7 +26,8 @@
     "debug:plugin:create": "node ../../scripts/test-plugin.mjs create",
     "debug:plugin:remove": "node ../../scripts/test-plugin.mjs remove",
     "test:watch": "vitest watch",
-    "clean": "node ../../scripts/clean.mjs"
+    "clean": "node ../../scripts/clean.mjs",
+    "lint": "eslint src --max-warnings=216 --config ../../eslint.config.mjs"
   },
   "dependencies": {
     "@opencode-ai/plugin": "^1.14.22",

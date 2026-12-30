@@ -8,6 +8,7 @@ import {
   parseRange,
   inRange,
   parseFlags,
+  parseDuration,
   findSessionTraceDir,
 } from "./utils.js";
 import { store } from "@opencode-trace/core";
@@ -285,5 +286,46 @@ describe("findSessionTraceDir", () => {
     vi.spyOn(store, "readSessionMetadata").mockReturnValue(null);
     vi.spyOn(store, "getSessionRecords").mockReturnValue([]);
     expect(findSessionTraceDir("nonexistent")).toBeNull();
+  });
+});
+
+describe("parseDuration", () => {
+  it("converts every supported unit to milliseconds", () => {
+    expect(parseDuration("30d")).toBe(30 * 86_400_000);
+    expect(parseDuration("12h")).toBe(12 * 3_600_000);
+    expect(parseDuration("2w")).toBe(2 * 604_800_000);
+    expect(parseDuration("90m")).toBe(90 * 60_000);
+    expect(parseDuration("45s")).toBe(45_000);
+  });
+
+  it("accepts surrounding whitespace", () => {
+    expect(parseDuration(" 7d ")).toBe(7 * 86_400_000);
+  });
+
+  it("rejects malformed, zero, negative and oversized values", () => {
+    for (const bad of ["d", "30", "30x", "-1d", "0d", "1.5d", "1e3d", "99999999999999999999d"]) {
+      expect(() => parseDuration(bad)).toThrow(/Invalid duration/);
+    }
+  });
+});
+
+describe("parseFlags retention options", () => {
+  it("recognises --older-than, --keep-last, --dry-run, --yes and --to", () => {
+    const { flags, positional } = parseFlags([
+      "--older-than", "30d",
+      "--keep-last", "5",
+      "--dry-run",
+      "-y",
+      "--to", "local",
+      "session-id",
+    ]);
+    expect(flags).toMatchObject({
+      "older-than": "30d",
+      "keep-last": "5",
+      "dry-run": true,
+      yes: true,
+      to: "local",
+    });
+    expect(positional).toEqual(["session-id"]);
   });
 });
