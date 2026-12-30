@@ -1,5 +1,15 @@
 # @opencode-trace/viewer
 
+## 0.2.0
+
+### Minor Changes
+
+- d8498b6: Make the Timeline layout resizable. Drag the seam under the activity chart to change its height, and the seam between the request list and the inspector to change their split; the grips also respond to arrow keys, Home/End, and reset on Enter or a double click. Both sizes are remembered across sessions, and on narrow screens the stacked split becomes a vertical seam.
+
+### Patch Changes
+
+- 85376c0: Report the assigned port when starting the Viewer with `--port 0` and reject malformed record IDs instead of opening a record with a matching numeric prefix.
+
 ## 0.1.0
 
 ### Minor Changes
