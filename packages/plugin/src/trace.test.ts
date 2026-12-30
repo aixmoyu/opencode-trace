@@ -1,14 +1,14 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import {
-  mkdtempSync,
-  rmSync,
-  existsSync,
-  readFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "@opencode-trace/core";
-import entrypoint, { _resetForTesting, _getTestPlugin, TRACE_HANDLED } from "./trace.js";
+import entrypoint, {
+  _resetForTesting,
+  _stopForTesting,
+  _getTestPlugin,
+  TRACE_HANDLED,
+} from "./trace.js";
 
 vi.mock("node:os", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:os")>();
@@ -22,10 +22,7 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
-async function waitForFile(
-  filePath: string,
-  timeoutMs: number = 5000,
-): Promise<void> {
+async function waitForFile(filePath: string, timeoutMs: number = 5000): Promise<void> {
   const startTime = Date.now();
   while (true) {
     if (existsSync(filePath)) {
@@ -40,9 +37,7 @@ async function waitForFile(
       }
     }
     if (Date.now() - startTime > timeoutMs) {
-      throw new Error(
-        `Timeout waiting for valid file ${filePath} after ${timeoutMs}ms`,
-      );
+      throw new Error(`Timeout waiting for valid file ${filePath} after ${timeoutMs}ms`);
     }
     await new Promise((r) => setTimeout(r, 10));
   }
@@ -55,8 +50,12 @@ beforeEach(() => {
   process.env._TEST_DIR_ = testDir;
 });
 
-afterEach(() => {
-  rmSync(testDir, { recursive: true, force: true });
+afterEach(async () => {
+  // A previous test may have left a plugin whose write queue is still draining. On Windows a
+  // directory with a pending write cannot be removed (ENOTEMPTY), so stop the plugin first and
+  // retry the removal when a handle is released just after the first attempt.
+  await _stopForTesting();
+  rmSync(testDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   delete process.env._TEST_DIR_;
 });
 
@@ -292,20 +291,17 @@ describe("tracedFetch stream integration", () => {
       } as any,
     });
 
-    const streamRequest = new Request(
-      "https://api.example.com/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-opencode-session": sessionId,
-        },
-        body: JSON.stringify({
-          stream: true,
-          messages: [{ role: "user", content: "test" }],
-        }),
+    const streamRequest = new Request("https://api.example.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-opencode-session": sessionId,
       },
-    );
+      body: JSON.stringify({
+        stream: true,
+        messages: [{ role: "user", content: "test" }],
+      }),
+    });
 
     const response = await globalThis.fetch(streamRequest);
 
@@ -792,12 +788,7 @@ describe("Plugin - /trace on (slash command)", () => {
     const sessionId = "slash-on-d-local";
     await createSessionViaEvent(hooks, sessionId, testDir);
 
-    const { text } = await runTraceCommand(
-      hooks,
-      mockPrompt,
-      "on -d local",
-      sessionId,
-    );
+    const { text } = await runTraceCommand(hooks, mockPrompt, "on -d local", sessionId);
     expect(text).toContain("Trace enabled");
     expect(text).toContain("storage: local");
 
@@ -811,12 +802,7 @@ describe("Plugin - /trace on (slash command)", () => {
     const sessionId = "slash-on-d-global";
     await createSessionViaEvent(hooks, sessionId, testDir);
 
-    const { text } = await runTraceCommand(
-      hooks,
-      mockPrompt,
-      "on -d global",
-      sessionId,
-    );
+    const { text } = await runTraceCommand(hooks, mockPrompt, "on -d global", sessionId);
     expect(text).toContain("Trace enabled");
 
     const config = readConfig(testDir);
@@ -857,12 +843,7 @@ describe("Plugin - /trace on (slash command)", () => {
     const sessionId = "slash-on-s-d-local";
     await createSessionViaEvent(hooks, sessionId, testDir);
 
-    const { text } = await runTraceCommand(
-      hooks,
-      mockPrompt,
-      "on -s -d local",
-      sessionId,
-    );
+    const { text } = await runTraceCommand(hooks, mockPrompt, "on -s -d local", sessionId);
     expect(text).toContain("Trace enabled");
     expect(text).toContain("session");
     expect(text).toContain("storage: local");
@@ -1101,9 +1082,7 @@ describe("Plugin - slash command guards", () => {
 
 describe("Plugin - tool.execute.after parentID linking", () => {
   test("tool.execute.after with task tool records sub-session under parent's subSessions", async () => {
-    const { hooks, mockPrompt: _mockPrompt } = await setupPluginWithMockClient(
-      testDir,
-    );
+    const { hooks, mockPrompt: _mockPrompt } = await setupPluginWithMockClient(testDir);
     void _mockPrompt;
 
     const parentSessionId = "parent-link-test";
@@ -1132,9 +1111,7 @@ describe("Plugin - tool.execute.after parentID linking", () => {
   });
 
   test("tool.execute.after ignores task output without session_id metadata", async () => {
-    const { hooks, mockPrompt: _mockPrompt } = await setupPluginWithMockClient(
-      testDir,
-    );
+    const { hooks, mockPrompt: _mockPrompt } = await setupPluginWithMockClient(testDir);
     void _mockPrompt;
 
     const parentSessionId = "parent-link-no-sid";
@@ -1161,9 +1138,7 @@ describe("Plugin - tool.execute.after parentID linking", () => {
   });
 
   test("event hook with parentID records sub-session in parent metadata", async () => {
-    const { hooks, mockPrompt: _mockPrompt } = await setupPluginWithMockClient(
-      testDir,
-    );
+    const { hooks, mockPrompt: _mockPrompt } = await setupPluginWithMockClient(testDir);
     void _mockPrompt;
 
     const parentSessionId = "parent-event-link";
@@ -1171,13 +1146,7 @@ describe("Plugin - tool.execute.after parentID linking", () => {
 
     await createSessionViaEvent(hooks, parentSessionId, testDir, "Parent");
 
-    await createSessionViaEvent(
-      hooks,
-      childSessionId,
-      testDir,
-      "Child",
-      parentSessionId,
-    );
+    await createSessionViaEvent(hooks, childSessionId, testDir, "Child", parentSessionId);
 
     const parentMeta = readSessionMetadata(testDir, parentSessionId);
     expect(parentMeta).toBeTruthy();
@@ -1208,9 +1177,7 @@ describe("Plugin - new hooks wiring (chat.message, chat.params, tool.execute.bef
   });
 
   test("chat.message hook logs via logger.info and does not throw", async () => {
-    const infoSpy = vi
-      .spyOn(logger, "info")
-      .mockImplementation(((() => logger) as unknown) as never);
+    const infoSpy = vi.spyOn(logger, "info").mockImplementation((() => logger) as unknown as never);
 
     try {
       const hooks = await entrypoint.server({
@@ -1251,9 +1218,7 @@ describe("Plugin - new hooks wiring (chat.message, chat.params, tool.execute.bef
   });
 
   test("chat.params hook logs via logger.info and does not throw", async () => {
-    const infoSpy = vi
-      .spyOn(logger, "info")
-      .mockImplementation(((() => logger) as unknown) as never);
+    const infoSpy = vi.spyOn(logger, "info").mockImplementation((() => logger) as unknown as never);
 
     try {
       const hooks = await entrypoint.server({
@@ -1301,9 +1266,7 @@ describe("Plugin - new hooks wiring (chat.message, chat.params, tool.execute.bef
   });
 
   test("tool.execute.before hook logs via logger.info and does not throw", async () => {
-    const infoSpy = vi
-      .spyOn(logger, "info")
-      .mockImplementation(((() => logger) as unknown) as never);
+    const infoSpy = vi.spyOn(logger, "info").mockImplementation((() => logger) as unknown as never);
 
     try {
       const hooks = await entrypoint.server({
@@ -1469,7 +1432,7 @@ describe("Plugin - command.execute.before prompt error handling", () => {
     _resetForTesting();
     const errorSpy = vi
       .spyOn(logger, "error")
-      .mockImplementation(((() => logger) as unknown) as never);
+      .mockImplementation((() => logger) as unknown as never);
 
     try {
       const mockPrompt = vi.fn().mockRejectedValue(new Error("network failure"));
@@ -1510,7 +1473,9 @@ describe("Plugin - command.execute.before prompt error handling", () => {
         (c) => c[0] === "Failed to send trace command response",
       );
       expect(errorCalls.length).toBe(1);
-      expect(String((errorCalls[0][1] as Record<string, unknown>).error)).toContain("network failure");
+      expect(String((errorCalls[0][1] as Record<string, unknown>).error)).toContain(
+        "network failure",
+      );
     } finally {
       errorSpy.mockRestore();
     }
@@ -1520,20 +1485,50 @@ describe("Plugin - command.execute.before prompt error handling", () => {
 test("V2 captures concurrent HTTP exchanges by request identity and leaves host fetch untouched", async () => {
   const original = globalThis.fetch;
   const hooks: Record<string, (event: unknown) => Promise<void>> = {};
-  const tools: Record<string, { execute: (args: Record<string, never>, ctx: { sessionID: string }) => Promise<{ content: string }> }> = {};
-  let command!: { execute: (input: { sessionID: string; prompt: { text: string } }) => Promise<void> };
+  const tools: Record<
+    string,
+    {
+      execute: (
+        args: Record<string, never>,
+        ctx: { sessionID: string },
+      ) => Promise<{ content: string }>;
+    }
+  > = {};
+  let command!: {
+    execute: (input: { sessionID: string; prompt: { text: string } }) => Promise<void>;
+  };
   const synthetic = vi.fn();
   const showForm = vi.fn();
   const ctx = {
     location: { directory: testDir },
     session: {
-      hook: (key: string, handler: typeof hooks[string]) => { hooks[key] = handler; },
+      hook: (key: string, handler: (typeof hooks)[string]) => {
+        hooks[key] = handler;
+      },
       synthetic,
       form: { create: showForm },
-      get: async () => ({ title: "My session", location: { directory: testDir }, time: { created: 1 } }),
+      get: async () => ({
+        title: "My session",
+        location: { directory: testDir },
+        time: { created: 1 },
+      }),
     },
-    command: { transform: (fn: (input: { add: (value: typeof command) => void }) => unknown) => fn({ add: (value) => { command = value; } }) },
-    tool: { transform: (fn: (input: { add: (tool: { name: string }) => unknown }) => unknown) => fn({ add: (tool) => { tools[tool.name] = tool as never; } }) },
+    command: {
+      transform: (fn: (input: { add: (value: typeof command) => void }) => unknown) =>
+        fn({
+          add: (value) => {
+            command = value;
+          },
+        }),
+    },
+    tool: {
+      transform: (fn: (input: { add: (tool: { name: string }) => unknown }) => unknown) =>
+        fn({
+          add: (tool) => {
+            tools[tool.name] = tool as never;
+          },
+        }),
+    },
   };
   const setup = () => entrypoint.setup(ctx as unknown as Parameters<typeof entrypoint.setup>[0]);
   const stop = await setup();
@@ -1541,9 +1536,14 @@ test("V2 captures concurrent HTTP exchanges by request identity and leaves host 
   await command.execute({ sessionID, prompt: { text: "off -g -l" } });
   expect(globalThis.fetch).toBe(original);
   await command.execute({ sessionID, prompt: { text: "on -s" } });
-  expect(synthetic).toHaveBeenCalledWith(expect.objectContaining({
-    sessionID, text: "", description: expect.stringContaining("PAUSED"), resume: false,
-  }));
+  expect(synthetic).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionID,
+      text: "",
+      description: expect.stringContaining("PAUSED"),
+      resume: false,
+    }),
+  );
   for (const hook of ["context", "title", "compaction", "generate"]) {
     const ordinary = { role: "user", content: "Trace Status" };
     const event = { messages: [{ metadata: synthetic.mock.calls[0][0].metadata }, ordinary] };
@@ -1551,7 +1551,8 @@ test("V2 captures concurrent HTTP exchanges by request identity and leaves host 
     expect(event.messages).toEqual([ordinary]);
   }
   expect((await tools.trace_status.execute({}, { sessionID })).content).toContain("RECORDING");
-  const cmd = (text: string, id = sessionID) => command.execute({sessionID:id, prompt:{text}});
+  const cmd = (text: string, id = sessionID) =>
+    command.execute({ sessionID: id, prompt: { text } });
   await cmd("mini");
   await cmd("status");
   await cmd("help");
@@ -1561,14 +1562,15 @@ test("V2 captures concurrent HTTP exchanges by request identity and leaves host 
     expect.stringContaining("Usage: /trace"),
   ]);
   expect(synthetic).toHaveBeenCalledTimes(2);
-  await cmd("status","other");
+  await cmd("status", "other");
   await cmd("mini off");
   await cmd("status");
   expect(synthetic).toHaveBeenCalledTimes(4);
   expect(showForm).toHaveBeenCalledTimes(4);
   const send = async (text: string) => {
     const request = new Request("https://api.deepseek.com/chat/completions", {
-      method: "POST", headers: { Authorization: "Bearer secret" },
+      method: "POST",
+      headers: { Authorization: "Bearer secret" },
       body: JSON.stringify({ model: text, messages: [], stream: true }),
     });
     const event = { sessionID, request, kind: "primary" };
@@ -1577,8 +1579,11 @@ test("V2 captures concurrent HTTP exchanges by request identity and leaves host 
     return event;
   };
   const respond = async (event: Awaited<ReturnType<typeof send>>, text: string) => {
-    const data = "data: " + JSON.stringify({choices:[{delta:{content:text}}]}) + "\n\n";
-    const reply = { ...event, response: new Response(data, { headers: { "content-type": "text/event-stream" } }) };
+    const data = "data: " + JSON.stringify({ choices: [{ delta: { content: text } }] }) + "\n\n";
+    const reply = {
+      ...event,
+      response: new Response(data, { headers: { "content-type": "text/event-stream" } }),
+    };
     await hooks["http.response"](reply);
     expect(await reply.response.text()).toBe(data);
   };
