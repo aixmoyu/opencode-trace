@@ -35,7 +35,7 @@
       :active="currentEvent?.key"
       :matches="matches"
       :hover="hover"
-      :height="chartHeight"
+      :height="chartHeight ?? undefined"
       @hover="hover = $event"
       @pick="jump"
       @focus="focus = $event"
