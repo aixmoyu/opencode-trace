@@ -323,4 +323,71 @@ describe.each(directions)("importSessionZip into $name storage", (direction) => 
       newId: "fresh-imported",
     });
   });
+
+  // The reviewer's case: two archives of the same session, a preview, and a
+  // destination that already holds that session. The second archive meets a
+  // cross-storage conflict, so the batch fails part-way. Nothing that existed
+  // before the batch, and nothing the first archive would have imported, may
+  // be removed by the failure of the second.
+  it("a failed preview of a batch leaves every session of the destination in place", async () => {
+    seed(dest(), "s", "Original");
+    const before = { dest: snapshot(dest()), other: snapshot(other()) };
+    const reservedIds = new Set<string>();
+    const preview = (id: string, extra: Record<string, unknown> = {}) =>
+      importSessionZip(archive(id), {
+        traceDir: dest(),
+        otherDir: other(),
+        conflictStrategy: "overwrite",
+        dryRun: true,
+        reservedIds,
+        ...extra,
+      });
+    const first = await preview("s");
+    expect(first.importedSessions?.[0]).toMatchObject({ strategy: "overwrite" });
+    // The second archive holds a session that lives in the other storage.
+    await expect(preview("same")).rejects.toThrow();
+    expect(snapshot(dest())).toEqual(before.dest);
+    expect(snapshot(other())).toEqual(before.other);
+  });
+
+  // The outcome of an archive in a batch depends on the archives before it,
+  // so the preview of a batch must make the same decisions the batch makes.
+  // Two archives of one session, against an empty destination and against one
+  // that already holds it, under every strategy.
+  describe.each([false, true])("batch of two archives, destination %s", (seeded) => {
+    const strategies = ["prompt", "rename", "skip", "overwrite"] as const;
+    const outcomes = async (strategy: (typeof strategies)[number], dryRun: boolean) => {
+      const reservedIds = new Set<string>();
+      const results: string[] = [];
+      // Two archives of the same session, imported one after the other.
+      for (const _ of ["a", "b"]) {
+        try {
+          const result = await importSessionZip(archive("s"), {
+            traceDir: dest(),
+            otherDir: other(),
+            conflictStrategy: strategy,
+            dryRun,
+            reservedIds,
+          });
+          results.push(
+            result.status +
+              "[" +
+              (result.importedSessions ?? [])
+                .map((s) => s.strategy + (s.newId ? "->" + s.newId : ""))
+                .join(",") +
+              "]",
+          );
+        } catch (error) {
+          results.push("ERROR " + (error as Error).message);
+        }
+      }
+      return results;
+    };
+    it.each(strategies)("%s: the preview decides as the import does", async (strategy) => {
+      if (seeded) seed(dest(), "s", "Original");
+      const preview = await outcomes(strategy, true);
+      const real = await outcomes(strategy, false);
+      expect(preview).toEqual(real);
+    });
+  });
 });

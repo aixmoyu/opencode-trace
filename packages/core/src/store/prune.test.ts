@@ -184,6 +184,24 @@ describe("selectPruneCandidates", () => {
     ).toEqual(["old"]);
   });
 
+  it("gives a tree one keep-last slot however many members it has", () => {
+    // Review round 4: a parent and its sub-session were each counted, so
+    // `--keep-last 2` protected only their tree and selected a session that
+    // should have been the second one kept.
+    const rows = [
+      meta("parent", iso(2)),
+      { ...meta("child", iso(1)), parentID: "parent" },
+      meta("solo3", iso(3)),
+      meta("solo60", iso(60)),
+    ];
+    const { candidates, kept } = selectPruneCandidates(rows, { keepLast: 2 });
+    expect(candidates.map((s) => s.id)).toEqual(["solo60"]);
+    // `kept` counts sessions, so the protected tree counts for two.
+    expect(kept).toBe(3);
+    // Three trees, so the third one is kept as well.
+    expect(selectPruneCandidates(rows, { keepLast: 3 }).candidates).toEqual([]);
+  });
+
   it("returns nothing when keep-last covers every session", () => {
     const { candidates, kept } = selectPruneCandidates(rows, { keepLast: 10 });
     expect(candidates).toEqual([]);

@@ -1,12 +1,7 @@
 import { GENERATION } from "./revision.js";
 import { lockedSessionMembers, type TreeOptions } from "./members.js";
 import { withStorageLocks } from "./lock.js";
-import {
-  fallbackFiles,
-  hasPending,
-  removeEmptyDirectory,
-  isSessionId,
-} from "./location.js";
+import { fallbackFiles, hasPending, removeEmptyDirectory, isSessionId } from "./location.js";
 import {
   readFileSync,
   existsSync,
@@ -87,10 +82,7 @@ function transient(file: string) {
   );
 }
 
-export async function exportSessionZip(
-  sessionId: string,
-  options?: TreeOptions,
-): Promise<Buffer> {
+export async function exportSessionZip(sessionId: string, options?: TreeOptions): Promise<Buffer> {
   const members = await lockedSessionMembers(sessionId, options, "export");
   for (const member of members) {
     if (member.backups.length)
@@ -132,23 +124,18 @@ export async function exportSessionZip(
       const dir = join(traceDir, id);
       const files = readdirSync(dir, { withFileTypes: true });
       if (
-        !files.some(
-          (f) =>
-            f.isFile() &&
-            (f.name === "metadata.json" || /^\d+\.json$/.test(f.name)),
-        )
+        !files.some((f) => f.isFile() && (f.name === "metadata.json" || /^\d+\.json$/.test(f.name)))
       ) {
         throw new Error("Missing session files for " + id);
       }
       for (const file of files) {
         if (transient(file.name)) continue;
-        if (!file.isFile())
-          throw new Error("Unsupported session entry " + id + "/" + file.name);
+        if (!file.isFile()) throw new Error("Unsupported session entry " + id + "/" + file.name);
         const name = "sessions/" + id + "/" + file.name;
         if (file.name === "metadata.json" && missingChildren) {
           // Repair only the archive copy so it can be imported immediately.
           const meta: ArchiveMetadata = JSON.parse(readFileSync(join(dir, file.name), "utf8"));
-          meta.subSessions = meta.subSessions?.filter(child => !missingChildren.includes(child));
+          meta.subSessions = meta.subSessions?.filter((child) => !missingChildren.includes(child));
           archive.append(JSON.stringify(meta, null, 2), { name });
         } else {
           archive.file(join(dir, file.name), { name });
@@ -180,10 +167,7 @@ interface ArchiveMetadata extends Record<string, unknown> {
 
 // Resolve explicit and implicit edges before touching destination files.
 // Renaming is one-to-one. Skipping can turn a child into an independent root.
-function validateRelationships(
-  metadata: Map<string, ArchiveMetadata>,
-  retained: Set<string>,
-) {
+function validateRelationships(metadata: Map<string, ArchiveMetadata>, retained: Set<string>) {
   for (const id of retained) {
     const meta = metadata.get(id)!;
     const children = meta.subSessions ?? [];
@@ -201,9 +185,7 @@ function validateRelationships(
     let cursor: string | undefined = id;
     while (cursor && retained.has(cursor) && !visited.has(cursor)) {
       if (path.has(cursor))
-        throw new Error(
-          "Invalid export: cyclic session relationship at " + cursor,
-        );
+        throw new Error("Invalid export: cyclic session relationship at " + cursor);
       path.add(cursor);
       cursor = metadata.get(cursor)?.parentID ?? undefined;
     }
@@ -230,24 +212,17 @@ export async function importSessionZip(
     try {
       zip = new AdmZip(zipBuffer);
       const entries = zip.getEntries();
-      if (
-        entries.reduce((sum, entry) => sum + entry.header.size, 0) >
-        512 * 1024 * 1024
-      ) {
+      if (entries.reduce((sum, entry) => sum + entry.header.size, 0) > 512 * 1024 * 1024) {
         throw new Error("Expanded ZIP exceeds 512 MiB");
       }
       zip.extractAllTo(tempDir, true);
     } catch (error) {
-      if ((error as Error).message === "Expanded ZIP exceeds 512 MiB")
-        throw error;
+      if ((error as Error).message === "Expanded ZIP exceeds 512 MiB") throw error;
       throw new Error("Invalid ZIP archive", { cause: error });
     }
     const manifestPath = join(tempDir, "manifest.json");
-    if (!existsSync(manifestPath))
-      throw new Error("Invalid export format: missing manifest.json");
-    const manifest = ExportManifestSchema.safeParse(
-      JSON.parse(readFileSync(manifestPath, "utf8")),
-    );
+    if (!existsSync(manifestPath)) throw new Error("Invalid export format: missing manifest.json");
+    const manifest = ExportManifestSchema.safeParse(JSON.parse(readFileSync(manifestPath, "utf8")));
     if (!manifest.success) throw new Error("Invalid export manifest");
     const ids = manifest.data.sessions;
     const manifestIds = new Set(ids);
@@ -262,12 +237,9 @@ export async function importSessionZip(
     const metadata = new Map<string, ArchiveMetadata>();
     for (const id of ids) {
       const sessionDir = join(tempDir, "sessions", id);
-      if (!existsSync(sessionDir))
-        throw new Error("Invalid export: missing session " + id);
+      if (!existsSync(sessionDir)) throw new Error("Invalid export: missing session " + id);
       const path = join(sessionDir, "metadata.json");
-      const meta = existsSync(path)
-        ? JSON.parse(readFileSync(path, "utf8"))
-        : {};
+      const meta = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
       if (
         !meta ||
         typeof meta !== "object" ||
@@ -278,8 +250,7 @@ export async function importSessionZip(
         throw new Error("Invalid session metadata");
       }
       for (const child of meta.subSessions ?? []) {
-        if (!manifestIds.has(child))
-          throw new Error("Invalid export: missing child " + child);
+        if (!manifestIds.has(child)) throw new Error("Invalid export: missing child " + child);
       }
       metadata.set(id, meta);
     }
@@ -319,27 +290,36 @@ function installSessions(
   reservedIds?: Set<string>,
 ): ImportResult {
   const source = (id: string) => join(tempDir, "sessions", id);
-  // A real import claims directories as it goes; a preview cannot, so names
-  // claimed by earlier previews of the same batch are passed in instead.
+  // Names claimed by the earlier archives of a batch. A real import claims
+  // directories as it goes; a preview cannot, so it is passed in instead.
+  // The set is shared across the batch and is never rolled back.
   const reserved = reservedIds ?? new Set<string>();
+  // Directories this archive created. Only these are removed when it fails.
+  const created = new Set<string>();
   // Whichever storage is the destination, a session in the other one is a
   // conflict and is never written to.
   const inOther = (id: string) =>
     other && resolve(other) !== resolve(traceDir) && occupied(other, id);
-  const count = (dir: string) =>
-    safeReaddir(dir).filter((f) => /^\d+\.json$/.test(f)).length;
+  const count = (dir: string) => safeReaddir(dir).filter((f) => /^\d+\.json$/.test(f)).length;
+  // A name is taken in the destination when a session holds it on disk or an
+  // earlier archive of the batch claimed it. In a preview the claimed name is
+  // all there is, so the decision must look at both.
+  const claimed = (id: string) => reserved.has(join(traceDir, id));
   const conflicts: ConflictInfo[] = [];
   for (const [id, meta] of metadata) {
     // A copy in the destination is the one overwrite would replace, so it
     // is reported; a copy in the other storage is never written to.
-    const owner = occupied(traceDir, id) ? traceDir : inOther(id) ? other! : traceDir;
+    const owner =
+      occupied(traceDir, id) || claimed(id) ? traceDir : inOther(id) ? other! : traceDir;
     const existing = join(owner, id);
-    if (occupied(owner, id)) {
+    if (occupied(owner, id) || (owner === traceDir && claimed(id))) {
       conflicts.push({
         sessionId: id,
         existing: {
           requestCount: count(existing),
-          createdAt: readSessionMetadata(id, owner)?.createdAt ?? "",
+          createdAt:
+            readSessionMetadata(id, owner)?.createdAt ??
+            (typeof meta.createdAt === "string" ? meta.createdAt : ""),
         },
         importing: {
           requestCount: count(source(id)),
@@ -348,8 +328,7 @@ function installSessions(
       });
     }
   }
-  if (conflicts.length && strategy === "prompt")
-    return { status: "conflict", conflicts };
+  if (conflicts.length && strategy === "prompt") return { status: "conflict", conflicts };
 
   // Reserve the whole tree before rewriting references. mkdir is exclusive,
   // including when another importer has claimed a name since the prompt.
@@ -357,9 +336,7 @@ function installSessions(
   const importedSessions: ImportedSessionInfo[] = [];
   const existing = new Set(conflicts.map((c) => c.sessionId));
   const retained = new Set(
-    [...metadata.keys()].filter(
-      (id) => strategy !== "skip" || !existing.has(id),
-    ),
+    [...metadata.keys()].filter((id) => strategy !== "skip" || !existing.has(id)),
   );
   validateRelationships(metadata, retained);
   try {
@@ -382,17 +359,15 @@ function installSessions(
           );
         const dir = join(traceDir, id);
         if (hasPending(traceDir, id) || fallbackFiles(traceDir, id).length)
-          throw Object.assign(
-            new Error("Recording or recovery in progress for " + id),
-            { statusCode: 409 },
-          );
-        if (!lstatSync(dir).isDirectory())
-          throw new Error("Invalid overwrite target");
+          throw Object.assign(new Error("Recording or recovery in progress for " + id), {
+            statusCode: 409,
+          });
+        if (!dryRun && !lstatSync(dir).isDirectory()) throw new Error("Invalid overwrite target");
         // A dry run leaves the session in place; it is only reported.
         if (!dryRun) {
-        const backup = join(tempDir, "backup-" + id);
-        safeRenameSync(dir, backup);
-        backups.set(dir, backup);
+          const backup = join(tempDir, "backup-" + id);
+          safeRenameSync(dir, backup);
+          backups.set(dir, backup);
         }
         actual = "overwrite";
       }
@@ -410,21 +385,20 @@ function installSessions(
             taken ||
             (id !== targetId && metadata.has(targetId))
           ) {
-            throw Object.assign(
-              new Error("Session already exists: " + targetId),
-              { code: "EEXIST" },
-            );
+            throw Object.assign(new Error("Session already exists: " + targetId), {
+              code: "EEXIST",
+            });
           }
           if (!dryRun) {
             if (existsSync(dir)) removeEmptyDirectory(dir);
             mkdirSync(dir);
+            created.add(dir);
           }
           reserved.add(dir);
           break;
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-          if (strategy !== "rename")
-            throw Object.assign(e as Error, { statusCode: 409 });
+          if (strategy !== "rename") throw Object.assign(e as Error, { statusCode: 409 });
           const suffix = "-imported" + (n === 1 ? "" : "-" + n);
           targetId = id.slice(0, 256 - suffix.length) + suffix;
           actual = "rename";
@@ -453,11 +427,7 @@ function installSessions(
       const dir = join(traceDir, targetId);
       for (const file of readdirSync(source(id))) {
         if (file === "metadata.json" || transient(file)) continue;
-        copyFileSync(
-          join(source(id), file),
-          join(dir, file),
-          constants.COPYFILE_EXCL,
-        );
+        copyFileSync(join(source(id), file), join(dir, file), constants.COPYFILE_EXCL);
       }
       writeFileSync(join(dir, "metadata.json"), JSON.stringify(meta, null, 2), {
         flag: "wx",
@@ -467,7 +437,10 @@ function installSessions(
     backups.clear();
     return { status: "success", importedSessions };
   } catch (error) {
-    for (const dir of reserved) rmSync(dir, { recursive: true, force: true });
+    // Only what this archive created is removed. The names claimed by the
+    // earlier archives of the batch are theirs, and a preview has created
+    // nothing at all.
+    for (const dir of created) rmSync(dir, { recursive: true, force: true });
     for (const [dir, backup] of backups) {
       safeRenameSync(backup, dir);
       backups.delete(dir);

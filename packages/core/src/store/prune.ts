@@ -176,10 +176,16 @@ export function selectPruneCandidates(
     if (time === null) protectedTrees.add(rootOf(session.id));
   }
   let dated = 0;
+  const counted = new Set<string>();
   for (const { session, time } of ordered) {
     if (criteria.keepLast === undefined || dated >= criteria.keepLast) break;
     if (time === null) continue;
-    protectedTrees.add(rootOf(session.id));
+    // A tree has one slot however many members it has, so the rows of a tree
+    // that is already protected are stepped over without being counted.
+    const root = rootOf(session.id);
+    if (counted.has(root)) continue;
+    counted.add(root);
+    protectedTrees.add(root);
     dated++;
   }
   const cutoff = criteria.olderThan;
