@@ -64,11 +64,12 @@ export async function cmdPrune(args: string[]): Promise<void> {
 
   let keepLast: number | undefined;
   if (flags["keep-last"] !== undefined) {
-    keepLast = Number(flags["keep-last"]);
-    if (!Number.isInteger(keepLast) || keepLast < 0) {
-      console.error(
-        `Error: Invalid --keep-last value: ${flags["keep-last"]}. Expected a non-negative integer.`,
-      );
+    // `Number("")` and `Number(" ")` are 0, and a bare 0 would read as the
+    // explicit request to keep nothing. Only digits may name a count.
+    const raw = String(flags["keep-last"]);
+    keepLast = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(keepLast)) {
+      console.error(`Error: Invalid --keep-last value: ${raw}. Expected a non-negative integer.`);
       process.exit(1);
     }
   }

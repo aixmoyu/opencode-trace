@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { safeRenameSync, safeUnlink } from "../platform.js";
 import { withStorageLocks } from "./lock.js";
@@ -328,11 +336,28 @@ export async function migrateSession(
 
     // Committed: every record is in the target. Only derived files remain here.
     try {
+      // Read the source metadata before its file is removed: the session
+      // controls may have to stay behind in global storage (see below).
+      const sourceMetadata = readMetadata(source, sessionId) ?? {};
       // The merged index would miss the moved records; readers rebuild it from the records.
       await remove(join(targetDir, "timeline.ndjson"));
       for (const tmp of list(targetDir))
         if (tmp.endsWith(".tmp")) await remove(join(targetDir, tmp));
       for (const name of plan.keptTarget) await remove(join(sourceDir, name));
+      // The plugin reads the session controls (trace_enabled, storage_preference)
+      // from global metadata even when the records live in project storage. A
+      // migration into project storage must therefore keep those two fields in
+      // the global directory; everything else has moved to the target.
+      if (source === options.globalDir && target === options.localDir) {
+        const controls: Metadata = {};
+        for (const field of CONTROL) {
+          if (sourceMetadata[field] !== undefined) controls[field] = sourceMetadata[field];
+        }
+        if (Object.keys(controls).length) {
+          mkdirSync(sourceDir, { recursive: true });
+          writeMetadata(sourceDir, controls);
+        }
+      }
       removeEmptyDirectory(sourceDir);
     } catch (error) {
       throw Object.assign(

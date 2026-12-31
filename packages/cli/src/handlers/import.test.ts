@@ -72,6 +72,47 @@ describe("cmdImport", () => {
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("File not found"));
   });
 
+  it("--dry-run passes the flag through and reports the plan instead of a result", async () => {
+    importMock.mockResolvedValue({
+      status: "success",
+      dryRun: true,
+      importedSessions: [
+        { sessionId: "ses_a", requestCount: 3, strategy: "none" },
+        { sessionId: "ses_b", requestCount: 1, strategy: "rename", newId: "ses_b-imported" },
+      ],
+    });
+
+    await cmdImport([zip(), "--dry-run", "--to", "local"]);
+
+    // The plan is produced by the store, so the store must be told it is a
+    // dry run and must never write.
+    expect(importMock).toHaveBeenCalledWith(expect.anything(), {
+      traceDir: LOCAL_TRACE_DIR,
+      otherDir: GLOBAL_TRACE_DIR,
+      conflictStrategy: "prompt",
+      dryRun: true,
+    });
+    const output = logSpy.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(output).toContain("ses_b -> ses_b-imported  (1 requests, rename)");
+    expect(output).toContain(
+      "Would import 2 sessions to project storage. Dry run: nothing was imported.",
+    );
+    expect(output.join("\n")).not.toMatch(/^Imported /m);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it("without --dry-run the store performs the import", async () => {
+    importMock.mockResolvedValue({
+      status: "success",
+      importedSessions: [{ sessionId: "ses_a", requestCount: 3, strategy: "none" }],
+    });
+
+    await cmdImport([zip()]);
+
+    expect(importMock.mock.calls[0][1]).toMatchObject({ dryRun: false });
+    expect(logSpy).toHaveBeenCalledWith("Imported 1 session.");
+  });
+
   it("reports conflicts and exits 1 without importing under the prompt strategy", async () => {
     const file = zip();
     importMock.mockResolvedValue({
@@ -89,6 +130,7 @@ describe("cmdImport", () => {
       traceDir: GLOBAL_TRACE_DIR,
       otherDir: LOCAL_TRACE_DIR,
       conflictStrategy: "prompt",
+      dryRun: false,
     });
     expect(logSpy).toHaveBeenCalledWith("Conflicting sessions (nothing was imported):");
     expect(logSpy).toHaveBeenCalledWith(
@@ -113,6 +155,7 @@ describe("cmdImport", () => {
       traceDir: GLOBAL_TRACE_DIR,
       otherDir: LOCAL_TRACE_DIR,
       conflictStrategy: "rename",
+      dryRun: false,
     });
     expect(logSpy).toHaveBeenCalledWith("ses_a  (4 requests, none)");
     expect(logSpy).toHaveBeenCalledWith("ses_dup -> ses_dup-1  (2 requests, rename)");
@@ -127,6 +170,7 @@ describe("cmdImport", () => {
       traceDir: LOCAL_TRACE_DIR,
       otherDir: GLOBAL_TRACE_DIR,
       conflictStrategy: "prompt",
+      dryRun: false,
     });
     expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions to project storage.");
   });
@@ -139,6 +183,7 @@ describe("cmdImport", () => {
       traceDir: GLOBAL_TRACE_DIR,
       otherDir: LOCAL_TRACE_DIR,
       conflictStrategy: "prompt",
+      dryRun: false,
     });
     expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions.");
   });

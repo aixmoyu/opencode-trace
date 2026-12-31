@@ -83,9 +83,15 @@ export function lastActivity(
 // A session tree is a root plus every sub-session below it. Trees are the unit
 // of retention: they protect each other and are removed together.
 export function sessionTrees(
-  sessions: Pick<SessionMetaWithScope, "id" | "parentID" | "createdAt" | "updatedAt">[],
+  sessions: Pick<
+    SessionMetaWithScope,
+    "id" | "parentID" | "createdAt" | "updatedAt" | "unreadableRecords"
+  >[],
 ) {
-  type Row = Pick<SessionMetaWithScope, "id" | "parentID" | "createdAt" | "updatedAt">;
+  type Row = Pick<
+    SessionMetaWithScope,
+    "id" | "parentID" | "createdAt" | "updatedAt" | "unreadableRecords"
+  >;
   const byId = new Map<string, Row>();
   for (const session of sessions) if (!byId.has(session.id)) byId.set(session.id, session);
   const parent = (id: string) => {
@@ -112,17 +118,26 @@ export function sessionTrees(
 export function selectPruneCandidates(
   sessions: SessionMetaWithScope[],
   criteria: PruneCriteria,
-): { candidates: SessionMetaWithScope[]; kept: number; undated: string[] } {
+): {
+  candidates: SessionMetaWithScope[];
+  kept: number;
+  undated: string[];
+  unreadable: string[];
+} {
   validatePruneCriteria(criteria);
   const { byId, rootOf, members } = sessionTrees(sessions);
-  // The activity of a tree is that of its most recently active member. It is
-  // unverified only when no member has a readable record time.
+  // The activity of a tree is that of its most recently active member, but
+  // only when every member's time is known: a member without a readable time
+  // may be the most recent one, so the tree's activity is then unverified.
+  // A member with a record that could not be read has the same effect, because
+  // the unreadable record may be the newest.
   const activity = new Map<string, number | null>();
   for (const [root, ids] of members) {
-    const times = [...ids]
-      .map((id) => lastActivity(byId.get(id)!))
-      .filter((t): t is number => t !== null);
-    activity.set(root, times.length ? Math.max(...times) : null);
+    const rows = [...ids].map((id) => byId.get(id)!);
+    const times = rows.map((row) => lastActivity(row));
+    const unreadable = rows.some((row) => row.unreadableRecords);
+    const known = times.filter((t): t is number => t !== null);
+    activity.set(root, known.length !== times.length || unreadable ? null : Math.max(...known));
   }
   const distinct: SessionMetaWithScope[] = sessions.filter(
     (s, i, all) => all.findIndex((o) => o.id === s.id) === i,
@@ -159,8 +174,17 @@ export function selectPruneCandidates(
   return {
     candidates,
     kept: distinct.length - new Set(candidates.flatMap((c) => [...(members.get(c.id) ?? [])])).size,
+    // Reported by what makes a tree's time unknowable: an unreadable record
+    // wins, otherwise any member without a record time.
     undated: [...members]
-      .filter(([, ids]) => [...ids].every((id) => lastActivity(byId.get(id)!) === null))
+      .filter(
+        ([, ids]) =>
+          [...ids].some((id) => lastActivity(byId.get(id)!) === null) &&
+          ![...ids].some((id) => byId.get(id)!.unreadableRecords),
+      )
+      .map(([root]) => root),
+    unreadable: [...members]
+      .filter(([, ids]) => [...ids].some((id) => byId.get(id)!.unreadableRecords))
       .map(([root]) => root),
   };
 }
@@ -179,18 +203,27 @@ export async function planPrune(
 ): Promise<PrunePlan> {
   validatePruneCriteria(criteria);
   const sessions = await listSessionsFromBothDirsAsync(options);
-  const { candidates, undated } = selectPruneCandidates(sessions, criteria);
+  const { candidates, undated, unreadable } = selectPruneCandidates(sessions, criteria);
   const { byId, members } = sessionTrees(sessions);
   const entries: PrunePlanEntry[] = [];
   // A session whose age cannot be verified is reported, not silently ignored,
-  // so an operator sees why an old-looking directory was left alone.
+  // so an operator sees why an old-looking directory was left alone. A tree
+  // with a partly unknown time is reported by the reason that makes it unknowable.
   const skipped: PruneSkip[] =
     criteria.olderThan === undefined
       ? []
-      : undated.map((id) => ({
-          id,
-          reason: "No record timestamps; cannot prove the session is old.",
-        }));
+      : [
+          ...unreadable.map((id) => ({
+            id,
+            reason: "A record file could not be read; cannot prove the session is old.",
+          })),
+          ...undated
+            .filter((id) => !unreadable.includes(id))
+            .map((id) => ({
+              id,
+              reason: "No record timestamps; cannot prove the session is old.",
+            })),
+        ];
   const roots = treeRoots(options);
   for (const session of candidates) {
     // A split session owns records in both storages; merging it is a separate,

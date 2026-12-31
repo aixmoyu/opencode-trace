@@ -82,6 +82,9 @@ export interface SessionMeta {
   subSessions?: string[];
   folderPath?: string;
   scope?: "global" | "local";
+  // A record file that could not be read or parsed during the listing. Its
+  // timestamps are unknown, so the session's activity time is incomplete.
+  unreadableRecords?: boolean;
 }
 
 export interface SessionMetaWithScope extends SessionMeta {
@@ -208,6 +211,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
         let updatedAt: string | null = null;
         let requestCount = 0;
         let usedNdjson = false;
+        let unreadableRecords = false;
 
         const ndjsonPath = join(full, "timeline.ndjson");
         if (existsSync(ndjsonPath)) {
@@ -242,6 +246,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
               if (!createdAt || rec.requestAt < createdAt) createdAt = rec.requestAt;
               if (!updatedAt || rec.responseAt > updatedAt) updatedAt = rec.responseAt;
             } catch (err) {
+              unreadableRecords = true;
               logger.error("Failed to read record file for session listing", {
                 sessionDir: full,
                 file: f,
@@ -259,6 +264,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
           title,
           parentID,
           folderPath,
+          unreadableRecords,
         });
 
     } catch (err) {
@@ -323,6 +329,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
       let updatedAt: string | null = null;
       let requestCount = 0;
       let usedNdjson = false;
+      let unreadableRecords = false;
 
       const ndjsonPath = join(full, "timeline.ndjson");
       try {
@@ -358,6 +365,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
             if (!createdAt || rec.requestAt < createdAt) createdAt = rec.requestAt;
             if (!updatedAt || rec.responseAt > updatedAt) updatedAt = rec.responseAt;
           } catch (err) {
+            unreadableRecords = true;
             logger.error("Failed to read record file for session listing", {
               sessionDir: full,
               file: f,
@@ -375,6 +383,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
         title,
         parentID,
         folderPath,
+        unreadableRecords,
       });
     } catch (err) {
       logger.error("Failed to process session entry for listing", {

@@ -205,6 +205,27 @@ describe("planPrune / pruneSessions", () => {
     expect(() => assertPruneKeepsSomething(byCount, { keepLast: 0 })).not.toThrow();
   });
 
+  it("never selects a tree in which a member has no readable time", () => {
+    // The parent is old on its own, but a sub-session without record times may
+    // be newer than the cutoff, so the tree's age cannot be proven.
+    const rows = [
+      meta("parent", iso(60)),
+      { ...meta("child", null as unknown as string, "local"), parentID: "parent" },
+    ];
+    expect(selectPruneCandidates(rows, { olderThan: NOW - 30 * DAY }).candidates).toEqual([]);
+    expect(selectPruneCandidates(rows, { olderThan: NOW - 30 * DAY }).undated).toEqual(["parent"]);
+  });
+
+  it("never selects a session with a record that could not be read", () => {
+    // A truncated newest record is invisible to the listing; the readable
+    // older record must not make the session look old.
+    const rows = [{ ...meta("ses_s", iso(60)), unreadableRecords: true }];
+    expect(selectPruneCandidates(rows, { olderThan: NOW - 30 * DAY }).candidates).toEqual([]);
+    expect(selectPruneCandidates(rows, { olderThan: NOW - 30 * DAY }).unreadable).toEqual([
+      "ses_s",
+    ]);
+  });
+
   it("skips a directory that holds only control metadata", async () => {
     const dir = join(globalDir, "ctl");
     mkdirSync(dir);
@@ -257,6 +278,37 @@ describe("planPrune / pruneSessions", () => {
     await pruneSessions(plan, opts());
     expect(existsSync(g)).toBe(true);
     expect(existsSync(l)).toBe(true);
+  });
+
+  it("skips a session with a truncated newest record and says why", async () => {
+    const dir = session(globalDir, "ses_s", iso(60), iso(60));
+    // The newest record is cut off, as after a crash during a write.
+    writeFileSync(join(dir, "2.json"), '{"id":2,"requestAt":"2026-12-28T');
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped).toEqual([
+      {
+        id: "ses_s",
+        reason: "A record file could not be read; cannot prove the session is old.",
+      },
+    ]);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("skips an old parent whose sub-session has no record times", async () => {
+    const parent = session(globalDir, "parent", iso(60), iso(60));
+    mkdirSync(join(globalDir, "child"), { recursive: true });
+    writeFileSync(
+      join(globalDir, "child", "metadata.json"),
+      JSON.stringify({ sessionId: "child", parentID: "parent" }),
+    );
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped).toEqual([
+      { id: "parent", reason: "No record timestamps; cannot prove the session is old." },
+    ]);
+    expect(existsSync(parent)).toBe(true);
+    expect(existsSync(join(globalDir, "child"))).toBe(true);
   });
 
   it("skips a session with an active recording reservation", async () => {

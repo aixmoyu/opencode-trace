@@ -245,7 +245,11 @@ describe("migrateSession", () => {
       trace_enabled: true,
     });
     expect(sessionStorage("ses_s", globalDir, localDir)).toBe("local");
-    expect(existsSync(join(globalDir, "ses_s"))).toBe(false);
+    // The switch is carried into the target and also kept in global storage,
+    // where the plugin reads it.
+    expect(readMetadata(join(globalDir, "ses_s", "metadata.json"))).toEqual({
+      trace_enabled: true,
+    });
   });
 
   it("proceeds with a metadata conflict and keeps the target value", async () => {
@@ -436,6 +440,49 @@ describe("migrateSession", () => {
         .concat(files(localDir))
         .filter((f) => f.endsWith(".tmp")),
     ).toEqual([]);
+  });
+
+  it("keeps the session controls in global storage when the records move to project storage", async () => {
+    // The plugin reads trace_enabled and storage_preference from global
+    // metadata even for a session that records into project storage.
+    record(globalDir, "ses_s", 1);
+    record(localDir, "ses_s", 2);
+    metadata(globalDir, "ses_s", {
+      title: "Source title",
+      trace_enabled: true,
+      storage_preference: "local",
+      folderPath: "/project",
+    });
+    metadata(localDir, "ses_s", { sessionId: "ses_s" });
+
+    await migrateSession("ses_s", "local", options);
+
+    const globalDirAfter = join(globalDir, "ses_s");
+    expect(readdirSync(globalDirAfter).sort()).toEqual(["metadata.json"]);
+    // Only the controls stay behind; descriptive fields live in the target.
+    expect(readMetadata(join(globalDirAfter, "metadata.json"))).toEqual({
+      trace_enabled: true,
+      storage_preference: "local",
+    });
+    const merged = readMetadata(join(localDir, "ses_s", "metadata.json"));
+    expect(merged).toMatchObject({
+      sessionId: "ses_s",
+      title: "Source title",
+      trace_enabled: true,
+      storage_preference: "local",
+    });
+    expect(existsSync(join(localDir, "ses_s", "1.json"))).toBe(true);
+  });
+
+  it("leaves no global metadata behind when the session has no controls", async () => {
+    record(globalDir, "ses_s", 1);
+    record(localDir, "ses_s", 2);
+    metadata(globalDir, "ses_s", { title: "Source title" });
+    metadata(localDir, "ses_s", { sessionId: "ses_s" });
+
+    await migrateSession("ses_s", "local", options);
+
+    expect(existsSync(join(globalDir, "ses_s"))).toBe(false);
   });
 
   it("refuses to move records while a reservation is pending", async () => {

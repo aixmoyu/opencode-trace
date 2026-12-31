@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,6 +81,23 @@ function archive(id: string): Buffer {
 const title = (root: string, id: string) =>
   JSON.parse(readFileSync(join(root, id, "metadata.json"), "utf8")).title;
 
+// Every file under a storage root with its bytes, including dot files, so a
+// test can prove that nothing at all was written.
+function snapshot(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string, prefix: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const rel = prefix + name;
+      if (statSync(path).isDirectory()) walk(path, rel + "/");
+      else out[rel] = readFileSync(path, "utf8");
+    }
+  };
+  walk(root, "");
+  return out;
+}
+
+// Import into either storage with the other one as the second root.
 // Import into either storage with the other one as the second root.
 const directions = [
   { name: "project", dest: () => localDir, other: () => globalDir },
@@ -184,5 +202,59 @@ describe.each(directions)("importSessionZip into $name storage", (direction) => 
     expect(result.status).toBe("success");
     expect(title(dest(), "same")).toBe("Old");
     expect(withStorageLocks).toHaveBeenCalledWith([dest()], expect.any(Function));
+  });
+
+  it("dry run reports the plan and writes nothing to either storage", async () => {
+    const before = { dest: snapshot(dest()), other: snapshot(other()) };
+    const result = await importSessionZip(archive("fresh"), {
+      traceDir: dest(),
+      otherDir: other(),
+      dryRun: true,
+    });
+    expect(result).toEqual({
+      status: "success",
+      dryRun: true,
+      importedSessions: [
+        { sessionId: "fresh", requestCount: 1, strategy: "none", newId: undefined },
+      ],
+    });
+    expect(snapshot(dest())).toEqual(before.dest);
+    expect(snapshot(other())).toEqual(before.other);
+    // No temporary directory is left behind either.
+    expect(readdirSync(dest()).some((name) => name.startsWith(".temp-import-"))).toBe(false);
+  });
+
+  it("dry run reports the same rename target as the real import", async () => {
+    const plan = await importSessionZip(archive("same"), {
+      traceDir: dest(),
+      otherDir: other(),
+      conflictStrategy: "rename",
+      dryRun: true,
+    });
+    expect(plan.importedSessions?.[0]).toMatchObject({
+      strategy: "rename",
+      newId: "same-imported",
+    });
+    expect(existsSync(join(dest(), "same-imported"))).toBe(false);
+
+    const real = await importSessionZip(archive("same"), {
+      traceDir: dest(),
+      otherDir: other(),
+      conflictStrategy: "rename",
+    });
+    expect(real.importedSessions?.[0]).toEqual(plan.importedSessions?.[0]);
+    expect(existsSync(join(dest(), "same-imported"))).toBe(true);
+  });
+
+  it("dry run still reports a conflict under the prompt strategy", async () => {
+    const before = { dest: snapshot(dest()), other: snapshot(other()) };
+    const result = await importSessionZip(archive("same"), {
+      traceDir: dest(),
+      otherDir: other(),
+      dryRun: true,
+    });
+    expect(result.status).toBe("conflict");
+    expect(snapshot(dest())).toEqual(before.dest);
+    expect(snapshot(other())).toEqual(before.other);
   });
 });

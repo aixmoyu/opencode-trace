@@ -43,6 +43,7 @@ export interface ImportResult {
   status: "success" | "conflict";
   conflicts?: ConflictInfo[];
   importedSessions?: ImportedSessionInfo[];
+  dryRun?: boolean;
 }
 
 export interface ConflictInfo {
@@ -65,6 +66,9 @@ export interface ImportOptions extends StoreOptions {
   // Former name of otherDir, kept so existing callers keep working.
   localDir?: string;
   conflictStrategy?: "prompt" | "rename" | "skip" | "overwrite";
+  // Validate the archive and report what would be imported, including rename
+  // targets, without writing to either storage.
+  dryRun?: boolean;
 }
 
 // Process reservations and unfinished writes do not belong to a restored session.
@@ -279,6 +283,7 @@ export async function importSessionZip(
         tempDir,
         metadata,
         backups,
+        options?.dryRun ?? false,
       ),
     );
   } catch (error) {
@@ -298,6 +303,7 @@ function installSessions(
   tempDir: string,
   metadata: Map<string, ArchiveMetadata>,
   backups: Map<string, string>,
+  dryRun: boolean,
 ): ImportResult {
   const source = (id: string) => join(tempDir, "sessions", id);
   const reserved = new Set<string>();
@@ -367,18 +373,26 @@ function installSessions(
           );
         if (!lstatSync(dir).isDirectory())
           throw new Error("Invalid overwrite target");
+        // A dry run leaves the session in place; it is only reported.
+        if (!dryRun) {
         const backup = join(tempDir, "backup-" + id);
         safeRenameSync(dir, backup);
         backups.set(dir, backup);
+        }
         actual = "overwrite";
       }
       for (let n = 1; ; n++) {
         const dir = join(traceDir, targetId);
+        // In a dry run an overwritten session still occupies its directory,
+        // whereas a real import has moved it to a backup first.
+        const taken =
+          occupied(traceDir, targetId) &&
+          !(dryRun && existing.has(id) && strategy === "overwrite" && targetId === id);
         try {
           if (
             reserved.has(dir) ||
             inOther(targetId) ||
-            occupied(traceDir, targetId) ||
+            taken ||
             (id !== targetId && metadata.has(targetId))
           ) {
             throw Object.assign(
@@ -387,8 +401,10 @@ function installSessions(
             );
           }
           if (existsSync(dir)) removeEmptyDirectory(dir);
-          mkdirSync(dir);
-          reserved.add(dir);
+          if (!dryRun) {
+            mkdirSync(dir);
+            reserved.add(dir);
+          }
           break;
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
@@ -407,6 +423,7 @@ function installSessions(
         newId: actual === "rename" ? targetId : undefined,
       });
     }
+    if (dryRun) return { status: "success", importedSessions, dryRun: true };
 
     // Only link sessions restored together. Skipped or external sessions must
     // not become children of a copy, or acquire new children themselves.

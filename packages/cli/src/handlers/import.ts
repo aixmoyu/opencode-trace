@@ -6,8 +6,9 @@ const STRATEGIES = ["prompt", "rename", "skip", "overwrite"] as const;
 type Strategy = (typeof STRATEGIES)[number];
 
 const VALUE_OPTIONS = new Set(["--to", "--on-conflict"]);
+const BOOLEAN_OPTIONS = new Set(["--dry-run"]);
 const USAGE =
-  "Usage: import <file.zip>... [--to global|local] [--on-conflict prompt|rename|skip|overwrite]";
+  "Usage: import <file.zip>... [--to global|local] [--on-conflict prompt|rename|skip|overwrite] [--dry-run]";
 
 function isStrategy(value: string): value is Strategy {
   return (STRATEGIES as readonly string[]).includes(value);
@@ -26,7 +27,7 @@ export async function cmdImport(args: string[]): Promise<void> {
         console.error(`Error: Missing value for ${arg}. ${USAGE}`);
         process.exit(1);
       }
-    } else if (arg.startsWith("-")) {
+    } else if (arg.startsWith("-") && !BOOLEAN_OPTIONS.has(arg)) {
       console.error(`Error: Unknown option: ${arg}. ${USAGE}`);
       process.exit(1);
     }
@@ -48,6 +49,7 @@ export async function cmdImport(args: string[]): Promise<void> {
   }
 
   const toLocal = flags.to === "local";
+  const dryRun = flags["dry-run"] === true;
   // The other storage always takes part: a session there counts as a conflict
   // and is locked, whichever direction the import goes.
   const traceDir = toLocal ? LOCAL_TRACE_DIR : GLOBAL_TRACE_DIR;
@@ -69,6 +71,7 @@ export async function cmdImport(args: string[]): Promise<void> {
         traceDir,
         otherDir,
         conflictStrategy,
+        dryRun,
       });
     } catch (err) {
       console.error(`Error: ${file}: ${(err as Error).message}`);
@@ -93,6 +96,12 @@ export async function cmdImport(args: string[]): Promise<void> {
     }
     imported += result.importedSessions?.length ?? 0;
     const count = result.importedSessions?.length ?? 0;
+    if (dryRun) {
+      console.log(
+        `Would import ${count} session${count === 1 ? "" : "s"}${toLocal ? " to project storage" : ""}. Dry run: nothing was imported.`,
+      );
+      continue;
+    }
     console.log(
       `Imported ${count} session${count === 1 ? "" : "s"}${toLocal ? " to project storage" : ""}.`,
     );
@@ -102,6 +111,7 @@ export async function cmdImport(args: string[]): Promise<void> {
     const clean = files.length - failed - conflicted;
     const scope = clean === files.length ? "" : ` of ${files.length}`;
     const s = (n: number) => (n === 1 ? "" : "s");
+    const verb = dryRun ? "Would import" : "Imported";
     const problems = [
       failed ? `${failed} file${s(failed)} failed` : "",
       conflicted ? `${conflicted} file${s(conflicted)} reported conflicts` : "",
@@ -109,7 +119,7 @@ export async function cmdImport(args: string[]): Promise<void> {
       .filter(Boolean)
       .join(", ");
     console.log(
-      `Imported ${imported} session${s(imported)} from ${clean}${scope} file${s(files.length)}${toLocal ? " to project storage" : ""}.${problems ? ` ${problems}.` : ""}`,
+      `${verb} ${imported} session${s(imported)} from ${clean}${scope} file${s(files.length)}${toLocal ? " to project storage" : ""}.${problems ? ` ${problems}.` : ""}`,
     );
   }
   if (failed || conflicted) process.exit(1);

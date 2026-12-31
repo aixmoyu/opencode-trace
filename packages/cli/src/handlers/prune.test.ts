@@ -105,6 +105,20 @@ describe("cmdPrune", () => {
     expect(planPruneMock).not.toHaveBeenCalled();
   });
 
+  it("rejects an empty --keep-last instead of reading it as 0", async () => {
+    // `--keep-last 0` is the explicit request to keep nothing, which bypasses
+    // the delete-everything guard; an empty value must never reach that path.
+    for (const value of ["", " ", "0x10", "1e2"]) {
+      vi.clearAllMocks();
+      await expect(cmdPrune(["--keep-last", value, "--yes"])).rejects.toThrow("exit_1");
+      expect(errSpy).toHaveBeenCalledWith(
+        `Error: Invalid --keep-last value: ${value}. Expected a non-negative integer.`,
+      );
+    }
+    expect(planPruneMock).not.toHaveBeenCalled();
+    expect(keepsSomethingMock).not.toHaveBeenCalled();
+  });
+
   it("converts --older-than into a cutoff relative to now", async () => {
     const before = Date.now();
     await cmdPrune(["--older-than", "10d", "--dry-run"]);

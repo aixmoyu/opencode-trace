@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { TracePlugin } from "./plugin-instance.js";
 import {
+  mkdirSync,
   mkdtempSync,
   rmSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
-import { logger } from "@opencode-trace/core";
+import { logger, store } from "@opencode-trace/core";
 import { promises as fsp } from "node:fs";
 
 async function waitForFile(
@@ -275,6 +276,46 @@ describe("TracePlugin - shouldRecord (scope resolution)", () => {
     gcm.setSessionEnabled("s1", true);
 
     expect(plugin.shouldRecord("s1")).toBe(true);
+  });
+
+  test("a session migrated into project storage keeps its switch and preference", async () => {
+    // Reproduces the review finding on PR #9: after `migrate <id> --to local`
+    // the plugin read null for both controls and paused the session.
+    const gcm = plugin.getGlobalConfigManager()!;
+    const lcm = plugin.getLocalConfigManager()!;
+    gcm.setGlobalState("global_trace_enabled", "false");
+    lcm.setGlobalState("global_trace_enabled", "false");
+    const sessionDir = join(globalDir, "ses_s");
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(join(sessionDir, "1.json"), JSON.stringify({ seq: 1 }));
+    gcm.setSessionEnabled("ses_s", true);
+    gcm.setSessionStoragePreference("ses_s", "local");
+    mkdirSync(join(localDir, "ses_s"), { recursive: true });
+    writeFileSync(join(localDir, "ses_s", "2.json"), JSON.stringify({ seq: 2 }));
+    writeFileSync(
+      join(localDir, "ses_s", "metadata.json"),
+      JSON.stringify({ sessionId: "ses_s" }),
+    );
+    expect(store.sessionStorage("ses_s", globalDir, localDir)).toBe("split");
+    // A split session is paused even though its switch is on.
+    expect(plugin.getScopeStatus("ses_s").effectiveEnabled).toBe(false);
+
+    await store.migrateSession("ses_s", "local", { globalDir, localDir });
+
+    expect(store.sessionStorage("ses_s", globalDir, localDir)).toBe("local");
+    // A fresh plugin sees only what is on disk.
+    const fresh = new TracePlugin({ globalDir, localDir });
+    await fresh.initStateManager();
+    try {
+      const status = fresh.getScopeStatus("ses_s");
+      expect(status.storageLocation).toBe("local");
+      expect(fresh.shouldRecord("ses_s")).toBe(true);
+      expect(status.effectiveEnabled).toBe(true);
+      expect(fresh.getGlobalConfigManager()!.getSessionEnabled("ses_s")).toBe(true);
+      expect(fresh.getGlobalConfigManager()!.getSessionStoragePreference("ses_s")).toBe("local");
+    } finally {
+      fresh.uninstallInterceptor();
+    }
   });
 
   test("global disabled + local disabled + session disabled → false", () => {
