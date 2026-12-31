@@ -246,12 +246,12 @@ export async function createViewer(
     }
   });
 
-  app.get("/api/sessions", async (_req, reply) => {
+  app.get("/api/sessions", async (_req, _reply) => {
     const sessions = await store.listSessionsFromBothDirsAsync(bothDirsOpts);
     return sessions;
   });
 
-  app.get("/api/sessions/tree", async (_req, reply) => {
+  app.get("/api/sessions/tree", async (_req, _reply) => {
     const tree = await store.listSessionsTreeFromBothDirsAsync(bothDirsOpts);
     return tree;
   });
@@ -683,8 +683,10 @@ export async function createViewer(
     }
     return { globalEnabled, configError, localConfigError };
   });
+  // State changes use POST so that browser prefetch, link previews and crawlers
+  // cannot toggle recording as a side effect of a plain GET.
   for (const enabled of [true, false]) {
-    app.get(enabled ? "/api/trace/enable" : "/api/trace/disable", async (_req, reply) => {
+    app.post(enabled ? "/api/trace/enable" : "/api/trace/disable", async (_req, reply) => {
       record.setGlobalTraceEnabled(enabled, globalDir);
       const globalEnabled = readEnabled();
       if (globalEnabled !== enabled) return reply.code(500).send({ error: "Trace setting was not saved" });
@@ -692,7 +694,7 @@ export async function createViewer(
     });
   }
 
-  app.get("/api/trace-dir", async (_req, reply) => {
+  app.get("/api/trace-dir", async (_req, _reply) => {
     return { traceDir: globalDir, localDir };
   });
 

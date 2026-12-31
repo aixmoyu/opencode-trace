@@ -74,7 +74,9 @@ async function waitForFile(
           JSON.parse(content);
           return;
         }
-      } catch {}
+      } catch {
+        // expected: this write must fail
+      }
     }
     if (Date.now() - startTime > timeoutMs) {
       throw new Error(

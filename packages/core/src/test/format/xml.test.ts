@@ -11,7 +11,6 @@ import {
 import type { Conversation, Block } from "../../parse/types.js";
 import type {
   SessionTimeline,
-  RequestChange,
   Delta,
   EntryDelta,
 } from "../../query/types.js";

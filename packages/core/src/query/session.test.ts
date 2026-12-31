@@ -8,13 +8,10 @@ import {
 import type {
   Conversation,
   Entry,
-  Block,
   TextBlock,
-  ToolDefinitionBlock,
 } from "../parse/types.js";
 import type { TraceRecord } from "../types.js";
 import {
-  generateId,
   createSysEntry,
   createToolEntry,
   createMsgEntry,

@@ -39,6 +39,7 @@ export {
   planSessionDeletion,
   deleteSession,
   deleteSessions,
+  type DeletionOptions,
 } from "./write.js";
 
 export type {
@@ -52,10 +53,33 @@ export {
   importSessionZip,
 } from "./export.js";
 
-export { sessionStorage } from "./location.js";
+export { sessionStorage, isSessionId } from "./location.js";
 export { lockedSessionMembers, sessionMembers, type SessionMember, type TreeOptions } from "./members.js";
 export { buildTimelineEntry, timelineSource, sourcesMatch } from "./timeline.js";
 export { withStorageLocks, ownerExited } from "./lock.js";
 export { TOOL_SPANS_FILE, appendToolExecution, readToolExecutions } from "./tool-execution.js";
 export { quarantinePending, type RecoveryPlan } from "./recovery.js";
 export { sessionGeneration } from "./revision.js";
+export {
+  validatePruneCriteria,
+  lastActivity,
+  selectPruneCandidates,
+  planPrune,
+  assertPruneKeepsSomething,
+  pruneSessions,
+  estimateSessionBytes,
+  type PruneCriteria,
+  type PrunePlan,
+  type PrunePlanEntry,
+  type PruneSkip,
+} from "./prune.js";
+export {
+  planMigration,
+  migrateSession,
+  type MigrateTarget,
+  type MigratePlan,
+  type MigrateResult,
+  type MigrateOptions,
+  type MigrateMetadataMerge,
+  type MigrateMetadataConflict,
+} from "./migrate.js";

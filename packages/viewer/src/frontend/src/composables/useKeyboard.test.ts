@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { defineComponent, h, nextTick } from "vue";
-import { mount, flushPromises } from "@vue/test-utils";
+import { defineComponent, h } from "vue";
+import { mount } from "@vue/test-utils";
 import { useKeyboard } from "./useKeyboard";
 
 interface FakeEventSource {
@@ -44,7 +44,7 @@ class MockEventSource {
     this.listeners.get(type)?.delete(listener);
   }
 
-  dispatchEvent(event: Event) {
+  dispatchEvent(_event: Event) {
     return true;
   }
 
@@ -54,21 +54,6 @@ class MockEventSource {
   }
 }
 
-function fire(es: FakeEventSource, type: string, data?: string) {
-  const set = es.listeners.get(type);
-  if (!set) return;
-  for (const l of set) {
-    if (data !== undefined) {
-      l(new MessageEvent(type, { data }));
-    } else {
-      l(new Event(type));
-    }
-  }
-}
-
-function makeMessageEvent(data: string): MessageEvent {
-  return new MessageEvent("record:added", { data });
-}
 
 describe("useKeyboard", () => {
   beforeEach(() => {

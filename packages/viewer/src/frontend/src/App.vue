@@ -82,7 +82,7 @@ import { useTheme } from "./composables/useTheme";
 import { useToast } from "./composables/useToast";
 import { useKeyboard } from "./composables/useKeyboard";
 import type { store } from "@opencode-trace/core";
-import { api, apiPost, throwApiError } from "./composables/useApi";
+import { apiPost, throwApiError } from "./composables/useApi";
 
 const { toggleTheme, initTheme } = useTheme();
 initTheme();
@@ -195,7 +195,7 @@ async function signIn() {
 async function toggleTraceEnabled() {
   const isOn = traceEnabled.value;
   try {
-    const result = await api<{ globalEnabled: boolean }>(
+    const result = await apiPost<{ globalEnabled: boolean }>(
       `trace/${isOn ? "disable" : "enable"}`,
     );
     traceEnabled.value = result.globalEnabled;

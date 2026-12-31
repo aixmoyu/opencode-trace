@@ -1,7 +1,7 @@
 import { store } from "@opencode-trace/core";
 import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR } from "../utils.js";
 
-export function cmdList(args: string[]): void {
+export function cmdList(_args: string[]): void {
   const sessions = store.listSessionsFromBothDirs({
     globalDir: GLOBAL_TRACE_DIR,
     localDir: LOCAL_TRACE_DIR,

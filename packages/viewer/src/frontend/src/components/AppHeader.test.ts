@@ -106,9 +106,6 @@ describe("AppHeader", () => {
     await wrapper.find(".dropdown-toggle").trigger("click");
     const items = wrapper.findAll(".dropdown-item");
     const importItem = items.find((i) => i.text().includes("Import Session"));
-    const keyboardItem = items.find((i) =>
-      i.text().includes("Keyboard shortcuts"),
-    );
     await importItem!.trigger("click");
     await wrapper.find(".dropdown-toggle").trigger("click");
     const items2 = wrapper.findAll(".dropdown-item");

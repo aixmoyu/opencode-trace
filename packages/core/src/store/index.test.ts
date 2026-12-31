@@ -10,14 +10,12 @@ import {
   existsSync,
   readFileSync,
   utimesSync,
-  statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import {
   listSessionsTree,
-  listSessions,
   exportSessionZip,
   importSessionZip,
   deleteSession,
@@ -359,7 +357,7 @@ describe("importSessionZip", () => {
     const archive = archiver("zip", { zlib: { level: 9 } });
     const chunks: Buffer[] = [];
     const writable = new Writable({
-      write(chunk, encoding, callback) {
+      write(chunk, _encoding, callback) {
         chunks.push(chunk);
         callback();
       },
@@ -455,7 +453,7 @@ describe("importSessionZip", () => {
     const archive = archiver("zip", { zlib: { level: 9 } });
     const chunks: Buffer[] = [];
     const writable = new Writable({
-      write(chunk, encoding, callback) {
+      write(chunk, _encoding, callback) {
         chunks.push(chunk);
         callback();
       },
@@ -545,7 +543,7 @@ describe("importSessionZip", () => {
     const archive = archiver("zip", { zlib: { level: 9 } });
     const chunks: Buffer[] = [];
     const writable = new Writable({
-      write(chunk, encoding, callback) {
+      write(chunk, _encoding, callback) {
         chunks.push(chunk);
         callback();
       },

@@ -1,4 +1,4 @@
-import { esc, formatNumber } from "./format";
+import { esc } from "./format";
 
 export interface Block {
   type: string;
@@ -178,7 +178,9 @@ export function renderContent(content: string): string {
   ) {
     try {
       return formatJsonLines(JSON.parse(content));
-    } catch {}
+    } catch {
+      // Not JSON: fall through to the other viewers.
+    }
   }
 
   if (content.startsWith("<") && content.includes(">")) {

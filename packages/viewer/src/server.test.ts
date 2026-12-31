@@ -951,10 +951,13 @@ describe("Viewer routes with mocked core", () => {
     });
   });
 
-  describe("GET /api/trace/enable", () => {
+  describe("POST /api/trace/enable", () => {
     it("rejects a write that did not persist", async () => {
       instance = await createViewer({ port: 0, noListen: true, traceDir: testDir });
-      const response = await instance.app!.inject("/api/trace/enable");
+      const response = await instance.app!.inject({
+        method: "POST",
+        url: "/api/trace/enable",
+      });
       expect(response.statusCode).toBe(500);
     });
 
@@ -966,16 +969,29 @@ describe("Viewer routes with mocked core", () => {
         traceDir: testDir,
       });
       const response = await instance.app!.inject({
-        method: "GET",
+        method: "POST",
         url: "/api/trace/enable",
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ success: true, globalEnabled: true });
       expect(record.setGlobalTraceEnabled).toHaveBeenCalledWith(true, testDir);
     });
+
+    it("does not toggle on GET", async () => {
+      instance = await createViewer({
+        port: 0,
+        noListen: true,
+        traceDir: testDir,
+      });
+      for (const action of ["enable", "disable"]) {
+        const response = await instance.app!.inject(`/api/trace/${action}`);
+        expect(response.statusCode).toBe(404);
+      }
+      expect(record.setGlobalTraceEnabled).not.toHaveBeenCalled();
+    });
   });
 
-  describe("GET /api/trace/disable", () => {
+  describe("POST /api/trace/disable", () => {
     it("disables tracing and returns success", async () => {
       instance = await createViewer({
         port: 0,
@@ -983,7 +999,7 @@ describe("Viewer routes with mocked core", () => {
         traceDir: testDir,
       });
       const response = await instance.app!.inject({
-        method: "GET",
+        method: "POST",
         url: "/api/trace/disable",
       });
       expect(response.statusCode).toBe(200);

@@ -70,7 +70,7 @@ export function planSessionDeletion(
   return sessionMembers(sessionId, options).map((member) => member.id);
 }
 
-interface DeletionOptions extends TreeOptions {
+export interface DeletionOptions extends TreeOptions {
   expectedIds?: string[];
   expectedDirs?: string[];
   expectedBackups?: string[];

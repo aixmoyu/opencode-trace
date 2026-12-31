@@ -1561,7 +1561,7 @@ describe("openaiResponsesParser.parseResponse", () => {
         { type: "message", content: [{ type: "output_text", text: "hi" }] },
       ],
     });
-    expect(result.msgs!?.[0].id).toEqual(expect.any(String));
-    expect(result.msgs!?.[0].id.length).toBeGreaterThan(0);
+    expect(result.msgs![0].id).toEqual(expect.any(String));
+    expect(result.msgs![0].id.length).toBeGreaterThan(0);
   });
 });

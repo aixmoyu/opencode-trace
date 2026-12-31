@@ -1,9 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   TraceRecordSchema,
-  TraceRequestSchema,
-  TraceResponseSchema,
-  TraceErrorSchema,
 } from "./types.js";
 import {
   TextBlockSchema,
@@ -16,7 +13,6 @@ import {
 } from "./parse-types.js";
 import {
   DeltaSchema,
-  EntryDeltaSchema,
   SessionTimelineSchema,
   SessionMetadataSchema,
 } from "./query-types.js";

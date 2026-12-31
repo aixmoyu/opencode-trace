@@ -5,17 +5,23 @@ import Splitter from "./Splitter.vue";
 // jsdom has no layout engine, so the pane boxes are mocked per test.
 // `wide` models a grip that is wider than it is tall (a vertical divider).
 function boxes(primary: number, secondary: number, handle: number, wide = false) {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function (this: HTMLElement) {
-      const isGrip = this.getAttribute("role") === "separator";
-      const pane = this.classList.contains("a") ? primary : secondary;
-      return {
-        width: isGrip && wide ? 1000 : pane,
-        height: isGrip ? handle : pane,
-        top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}),
-      } as DOMRect;
-    },
-  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const isGrip = this.getAttribute("role") === "separator";
+    const pane = this.classList.contains("a") ? primary : secondary;
+    return {
+      width: isGrip && wide ? 1000 : pane,
+      height: isGrip ? handle : pane,
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+  });
 }
 
 async function fixture(props: Record<string, unknown> = {}) {
@@ -24,7 +30,14 @@ async function fixture(props: Record<string, unknown> = {}) {
   document.body.append(host);
   const wrapper = mount(Splitter, {
     attachTo: host,
-    props: { modelValue: null, axis: "y", min: 100, minSecondary: 145, label: "Resize timeline", ...props },
+    props: {
+      modelValue: null,
+      axis: "y",
+      min: 100,
+      minSecondary: 145,
+      label: "Resize timeline",
+      ...props,
+    },
   });
   // The grip must sit between the two panes, not after them. Moving it is a
   // resize from the observer's point of view.
@@ -37,13 +50,16 @@ async function fixture(props: Record<string, unknown> = {}) {
 // jsdom has no ResizeObserver; the mocks below hand the component its
 // layout changes.
 const observers: (() => void)[] = [];
-vi.stubGlobal("ResizeObserver", class {
-  constructor(readonly callback: () => void) {
-    observers.push(callback);
-  }
-  observe() {}
-  disconnect() {}
-});
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    constructor(readonly callback: () => void) {
+      observers.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  },
+);
 // MouseEvent exposes clientX/clientY as read-only getters, so build the
 // event directly instead of going through trigger()'s option merging.
 const fire = (target: Element, type: string, init: MouseEventInit = {}) =>

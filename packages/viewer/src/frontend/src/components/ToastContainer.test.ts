@@ -1,13 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import { nextTick } from "vue";
 import ToastContainer from "./ToastContainer.vue";
 import { useToast, toastState } from "../composables/useToast";
-
-async function flush() {
-  await nextTick();
-  await new Promise((r) => setTimeout(r, 0));
-}
 
 describe("ToastContainer", () => {
   beforeEach(() => {

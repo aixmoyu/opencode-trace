@@ -26,6 +26,18 @@ export function _resetForTesting(): void {
   }
 }
 
+/**
+ * Test-only counterpart of `_resetForTesting()`: stops the current plugin and waits for its
+ * pending writes before the test removes its trace directory.
+ */
+export async function _stopForTesting(): Promise<void> {
+  if (testPlugin) {
+    const plugin = testPlugin;
+    testPlugin = null;
+    await plugin.stop();
+  }
+}
+
 export function _getTestPlugin(): TracePlugin | null {
   return testPlugin;
 }
