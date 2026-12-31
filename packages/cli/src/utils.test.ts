@@ -8,6 +8,7 @@ import {
   parseRange,
   inRange,
   parseFlags,
+  parseStrictFlags,
   parseDuration,
   findSessionTraceDir,
 } from "./utils.js";
@@ -203,6 +204,62 @@ describe("parseFlags", () => {
       dir: "local",
       req: "1:3",
     });
+  });
+});
+
+describe("parseStrictFlags", () => {
+  const spec = {
+    value: ["keep-last"],
+    boolean: ["yes", "dry-run"],
+    aliases: { y: "yes" },
+    positional: false,
+    usage: "Usage: demo",
+  };
+
+  it("accepts the documented spellings", () => {
+    expect(parseStrictFlags(["--yes", "--dry-run", "--keep-last", "5"], spec)).toEqual({
+      flags: { yes: true, "dry-run": true, "keep-last": "5" },
+      positional: [],
+    });
+    expect(parseStrictFlags(["-y", "--keep-last=5"], spec).flags).toEqual({
+      yes: true,
+      "keep-last": "5",
+    });
+  });
+
+  it("refuses a boolean option written with a value, whatever the value says", () => {
+    // The review found `--yes=false` deleting data and `--dry-run=true` moving
+    // records: a bare option with `=` is a syntax mistake, never consent.
+    for (const arg of ["--yes=false", "--yes=true", "--dry-run=true", "--dry-run=", "--yes="]) {
+      expect(() => parseStrictFlags([arg], spec)).toThrow(
+        `Option --${arg.slice(2, arg.indexOf("="))} does not take a value`,
+      );
+    }
+  });
+
+  it("refuses unknown options, with or without a value", () => {
+    for (const arg of ["--prune-everything", "--keep-days=30", "--verbose=1", "-x"]) {
+      expect(() => parseStrictFlags([arg], spec)).toThrow("Unknown option");
+    }
+  });
+
+  it("refuses a missing value and bare words when positional is off", () => {
+    expect(() => parseStrictFlags(["--keep-last"], spec)).toThrow("Missing value for --keep-last.");
+    expect(() => parseStrictFlags(["--keep-last", "--yes"], spec)).toThrow(
+      "Missing value for --keep-last.",
+    );
+    expect(() => parseStrictFlags(["5"], spec)).toThrow("Unexpected argument: 5.");
+  });
+
+  it("collects bare words when positional is on and still refuses unknown options", () => {
+    const open = { ...spec, value: ["to"], positional: true };
+    expect(parseStrictFlags(["ses_a", "ses_b", "--to", "local"], open)).toEqual({
+      flags: { to: "local" },
+      positional: ["ses_a", "ses_b"],
+    });
+    expect(() => parseStrictFlags(["ses_a", "--dry-run=true"], open)).toThrow(
+      "does not take a value",
+    );
   });
 });
 

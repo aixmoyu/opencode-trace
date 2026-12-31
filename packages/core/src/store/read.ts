@@ -85,6 +85,23 @@ export interface SessionMeta {
   // A record file that could not be read or parsed during the listing. Its
   // timestamps are unknown, so the session's activity time is incomplete.
   unreadableRecords?: boolean;
+  // A record that parsed but carries no response time. Its request may still
+  // be in flight or may have been cut off, so the session cannot be shown to
+  // be idle. The request time itself is known and counts as activity.
+  incompleteRecords?: boolean;
+}
+
+// The last known activity of a record: its response time when it has one,
+// otherwise the time of its request. The index stores `null` for the response
+// of an error record, which finished without one and is complete; a record
+// whose response field is absent altogether was cut off and may still be
+// in flight. Only the latter leaves the session's time unverifiable.
+export function recordActivity(rec: {
+  requestAt?: string | null;
+  responseAt?: string | null;
+}): { at: string | null; complete: boolean } {
+  const response = rec.responseAt ?? null;
+  return { at: response ?? rec.requestAt ?? null, complete: rec.responseAt !== undefined };
 }
 
 export interface SessionMetaWithScope extends SessionMeta {
@@ -212,6 +229,12 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
         let requestCount = 0;
         let usedNdjson = false;
         let unreadableRecords = false;
+        let incompleteRecords = false;
+        const noteRecord = (rec: { requestAt?: string | null; responseAt?: string | null }) => {
+          const { at, complete } = recordActivity(rec);
+          if (at && (!updatedAt || at > updatedAt)) updatedAt = at;
+          if (!complete) incompleteRecords = true;
+        };
 
         const ndjsonPath = join(full, "timeline.ndjson");
         if (existsSync(ndjsonPath)) {
@@ -223,7 +246,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
               usedNdjson = true;
               for (const entry of entries) {
                 if (!createdAt || entry.requestAt < createdAt) createdAt = entry.requestAt;
-                if (entry.responseAt && (!updatedAt || entry.responseAt > updatedAt)) updatedAt = entry.responseAt;
+                noteRecord(entry);
               }
             }
           } catch {
@@ -244,7 +267,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
               const raw = readFileSync(join(full, f), "utf-8");
               const rec: TraceRecord = JSON.parse(raw);
               if (!createdAt || rec.requestAt < createdAt) createdAt = rec.requestAt;
-              if (!updatedAt || rec.responseAt > updatedAt) updatedAt = rec.responseAt;
+              noteRecord(rec);
             } catch (err) {
               unreadableRecords = true;
               logger.error("Failed to read record file for session listing", {
@@ -265,6 +288,7 @@ export function listSessions(options?: StoreOptions): SessionMeta[] {
           parentID,
           folderPath,
           unreadableRecords,
+          incompleteRecords,
         });
 
     } catch (err) {
@@ -330,6 +354,12 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
       let requestCount = 0;
       let usedNdjson = false;
       let unreadableRecords = false;
+      let incompleteRecords = false;
+      const noteRecord = (rec: { requestAt?: string | null; responseAt?: string | null }) => {
+        const { at, complete } = recordActivity(rec);
+        if (at && (!updatedAt || at > updatedAt)) updatedAt = at;
+        if (!complete) incompleteRecords = true;
+      };
 
       const ndjsonPath = join(full, "timeline.ndjson");
       try {
@@ -340,7 +370,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
           usedNdjson = true;
           for (const entry of entries) {
             if (!createdAt || entry.requestAt < createdAt) createdAt = entry.requestAt;
-            if (entry.responseAt && (!updatedAt || entry.responseAt > updatedAt)) updatedAt = entry.responseAt;
+            noteRecord(entry);
           }
         }
       } catch {
@@ -363,7 +393,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
             const raw = await readFile(join(full, f), "utf-8");
             const rec: TraceRecord = JSON.parse(raw);
             if (!createdAt || rec.requestAt < createdAt) createdAt = rec.requestAt;
-            if (!updatedAt || rec.responseAt > updatedAt) updatedAt = rec.responseAt;
+            noteRecord(rec);
           } catch (err) {
             unreadableRecords = true;
             logger.error("Failed to read record file for session listing", {
@@ -384,6 +414,7 @@ export async function listSessionsAsync(options?: StoreOptions): Promise<Session
         parentID,
         folderPath,
         unreadableRecords,
+        incompleteRecords,
       });
     } catch (err) {
       logger.error("Failed to process session entry for listing", {

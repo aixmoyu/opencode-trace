@@ -1,14 +1,19 @@
 import { store } from "@opencode-trace/core";
 import { existsSync, readFileSync } from "node:fs";
-import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, parseFlags } from "../utils.js";
+import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, strictFlags } from "../utils.js";
 
 const STRATEGIES = ["prompt", "rename", "skip", "overwrite"] as const;
 type Strategy = (typeof STRATEGIES)[number];
 
-const VALUE_OPTIONS = new Set(["--to", "--on-conflict"]);
-const BOOLEAN_OPTIONS = new Set(["--dry-run"]);
 const USAGE =
   "Usage: import <file.zip>... [--to global|local] [--on-conflict prompt|rename|skip|overwrite] [--dry-run]";
+const OPTIONS = {
+  value: ["to", "on-conflict"],
+  choices: { to: ["global", "local"] },
+  boolean: ["dry-run"],
+  positional: true,
+  usage: USAGE,
+};
 
 function isStrategy(value: string): value is Strategy {
   return (STRATEGIES as readonly string[]).includes(value);
@@ -18,22 +23,7 @@ function isStrategy(value: string): value is Strategy {
 // or reports conflicts does not stop the others. The exit status is 1 when
 // any file did not import cleanly.
 export async function cmdImport(args: string[]): Promise<void> {
-  // parseFlags silently drops options it does not know, so a mistyped option
-  // would turn its value into a file name. Refuse anything import does not take.
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (VALUE_OPTIONS.has(arg)) {
-      if (++i === args.length) {
-        console.error(`Error: Missing value for ${arg}. ${USAGE}`);
-        process.exit(1);
-      }
-    } else if (arg.startsWith("-") && !BOOLEAN_OPTIONS.has(arg)) {
-      console.error(`Error: Unknown option: ${arg}. ${USAGE}`);
-      process.exit(1);
-    }
-  }
-
-  const { flags, positional } = parseFlags(args);
+  const { flags, positional } = strictFlags(args, OPTIONS);
   const files = [...new Set(positional)];
   if (!files.length) {
     console.error(`Error: Specify at least one ZIP export file. ${USAGE}`);
@@ -58,6 +48,9 @@ export async function cmdImport(args: string[]): Promise<void> {
   let imported = 0;
   let failed = 0;
   let conflicted = 0;
+  // Names claimed by one archive are taken for the next, in a preview as in a
+  // real import, so the preview of the batch matches what the batch would do.
+  const reservedIds = new Set<string>();
   for (const file of files) {
     if (files.length > 1) console.log(`${file}:`);
     if (!existsSync(file)) {
@@ -72,6 +65,7 @@ export async function cmdImport(args: string[]): Promise<void> {
         otherDir,
         conflictStrategy,
         dryRun,
+        reservedIds,
       });
     } catch (err) {
       console.error(`Error: ${file}: ${(err as Error).message}`);

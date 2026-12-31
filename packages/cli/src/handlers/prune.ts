@@ -1,56 +1,24 @@
 import { store } from "@opencode-trace/core";
 import { createInterface } from "node:readline";
-import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, parseDuration, formatBytes } from "../utils.js";
+import {
+  GLOBAL_TRACE_DIR,
+  LOCAL_TRACE_DIR,
+  strictFlags,
+  parseDuration,
+  formatBytes,
+} from "../utils.js";
 
-// Every option this command understands. Anything else on the command line is
-// a mistake (or a feature this build does not implement) and must stop the run
-// before anything is planned or deleted.
 const USAGE = "Usage: prune --older-than <duration> [--keep-last <n>] [--dry-run] [--yes]";
-const VALUE_FLAGS = new Set(["older-than", "keep-last"]);
-const BOOLEAN_FLAGS = new Set(["dry-run", "yes"]);
-
-function parseArgs(argv: string[]) {
-  const flags: Record<string, string | boolean> = {};
-  const positional: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    const eq = arg.indexOf("=");
-    const name = arg.startsWith("--") ? (eq === -1 ? arg.slice(2) : arg.slice(2, eq)) : arg;
-    if (arg === "-y" || arg === "--yes") {
-      flags.yes = true;
-    } else if (arg.startsWith("--")) {
-      if (!VALUE_FLAGS.has(name) && !BOOLEAN_FLAGS.has(name)) {
-        throw new Error(`Unknown option: ${arg}. ${USAGE}`);
-      }
-      if (BOOLEAN_FLAGS.has(name)) {
-        flags[name] = true;
-        continue;
-      }
-      const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (value === undefined || value.startsWith("-")) {
-        throw new Error(`Missing value for --${name}. ${USAGE}`);
-      }
-      flags[name] = value;
-    } else {
-      positional.push(arg);
-    }
-  }
-  if (positional.length) {
-    throw new Error(
-      `Unexpected argument${positional.length === 1 ? "" : "s"}: ${positional.join(" ")}. ${USAGE}`,
-    );
-  }
-  return flags;
-}
+const OPTIONS = {
+  value: ["older-than", "keep-last"],
+  boolean: ["dry-run", "yes"],
+  aliases: { y: "yes" },
+  positional: false,
+  usage: USAGE,
+};
 
 export async function cmdPrune(args: string[]): Promise<void> {
-  let flags: Record<string, string | boolean>;
-  try {
-    flags = parseArgs(args);
-  } catch (err) {
-    console.error(`Error: ${(err as Error).message}`);
-    process.exit(1);
-  }
+  const { flags } = strictFlags(args, OPTIONS);
 
   let olderThan: number | undefined;
   if (flags["older-than"] !== undefined) {

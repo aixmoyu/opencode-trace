@@ -81,11 +81,14 @@ function archive(id: string): Buffer {
 const title = (root: string, id: string) =>
   JSON.parse(readFileSync(join(root, id, "metadata.json"), "utf8")).title;
 
-// Every file under a storage root with its bytes, including dot files, so a
-// test can prove that nothing at all was written.
+// Every file under a storage root with its bytes, including dot files, and
+// every directory (as "<dir>"), so a test can prove that nothing at all was
+// written, removed or created. An empty directory is visible only as its own
+// entry, which is what catches a preview that tidies it away.
 function snapshot(root: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (dir: string, prefix: string) => {
+    out[prefix] = "<dir>";
     for (const name of readdirSync(dir).sort()) {
       const path = join(dir, name);
       const rel = prefix + name;
@@ -256,5 +259,68 @@ describe.each(directions)("importSessionZip into $name storage", (direction) => 
     expect(result.status).toBe("conflict");
     expect(snapshot(dest())).toEqual(before.dest);
     expect(snapshot(other())).toEqual(before.other);
+  });
+
+  it("dry run leaves an empty directory in the destination alone", async () => {
+    // A previous import that failed may leave an empty directory behind. The
+    // preview used to remove it, which is a change to the destination.
+    mkdirSync(join(dest(), "fresh"));
+    const before = { dest: snapshot(dest()), other: snapshot(other()) };
+    await importSessionZip(archive("fresh"), {
+      traceDir: dest(),
+      otherDir: other(),
+      dryRun: true,
+    });
+    expect(snapshot(dest())).toEqual(before.dest);
+    expect(snapshot(other())).toEqual(before.other);
+    expect(existsSync(join(dest(), "fresh"))).toBe(true);
+    expect(readdirSync(join(dest(), "fresh"))).toEqual([]);
+
+    // The real import still replaces the empty directory with the session.
+    const real = await importSessionZip(archive("fresh"), {
+      traceDir: dest(),
+      otherDir: other(),
+    });
+    expect(real.status).toBe("success");
+    expect(title(dest(), "fresh")).toBe("Archive");
+  });
+
+  it("dry run does not create a destination storage that does not exist yet", async () => {
+    const missing = join(tmpdir(), "trace-missing-" + process.pid + "-" + Date.now());
+    expect(existsSync(missing)).toBe(false);
+    // The preview's own scratch directory is in the system temporary folder,
+    // not in the destination, and is removed afterwards.
+    const before = readdirSync(tmpdir()).filter((n) => n.startsWith("opencode-trace-import-"));
+    await importSessionZip(archive("fresh"), { traceDir: missing, dryRun: true });
+    // The preview has nowhere to report into, and must not bring it into being.
+    expect(existsSync(missing)).toBe(false);
+    expect(readdirSync(tmpdir()).filter((n) => n.startsWith("opencode-trace-import-"))).toEqual(
+      before,
+    );
+  });
+
+  it("a batch preview counts the names earlier archives of the batch would claim", async () => {
+    // Two archives holding the same session: the real imports rename the second
+    // one, because the first has claimed the name by then.
+    const reservedIds = new Set<string>();
+    const first = await importSessionZip(archive("fresh"), {
+      traceDir: dest(),
+      otherDir: other(),
+      conflictStrategy: "rename",
+      dryRun: true,
+      reservedIds,
+    });
+    const second = await importSessionZip(archive("fresh"), {
+      traceDir: dest(),
+      otherDir: other(),
+      conflictStrategy: "rename",
+      dryRun: true,
+      reservedIds,
+    });
+    expect(first.importedSessions?.[0]).toMatchObject({ strategy: "none", newId: undefined });
+    expect(second.importedSessions?.[0]).toMatchObject({
+      strategy: "rename",
+      newId: "fresh-imported",
+    });
   });
 });

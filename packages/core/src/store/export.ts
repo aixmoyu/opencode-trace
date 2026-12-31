@@ -19,6 +19,7 @@ import {
   writeFileSync,
   readdirSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import archiver from "archiver";
 import AdmZip from "adm-zip";
@@ -69,6 +70,11 @@ export interface ImportOptions extends StoreOptions {
   // Validate the archive and report what would be imported, including rename
   // targets, without writing to either storage.
   dryRun?: boolean;
+  // Session IDs this import must treat as taken even when no directory holds
+  // them yet. A batch that previews several archives in dry-run mode passes
+  // one set to all of them, so a later preview sees the names an earlier one
+  // would have claimed, exactly as the real import would.
+  reservedIds?: Set<string>;
 }
 
 // Process reservations and unfinished writes do not belong to a restored session.
@@ -211,8 +217,13 @@ export async function importSessionZip(
 ): Promise<ImportResult> {
   const traceDir = resolveDir(options);
   const other = options?.otherDir ?? options?.localDir;
-  mkdirSync(traceDir, { recursive: true });
-  const tempDir = mkdtempSync(join(traceDir, ".temp-import-"));
+  const dryRun = options?.dryRun ?? false;
+  if (!dryRun) mkdirSync(traceDir, { recursive: true });
+  // A real import renames out of this directory, so it must share the
+  // destination's volume; a preview only reads from it.
+  const tempDir = dryRun
+    ? mkdtempSync(join(tmpdir(), "opencode-trace-import-"))
+    : mkdtempSync(join(traceDir, ".temp-import-"));
   const backups = new Map<string, string>();
   try {
     let zip: AdmZip;
@@ -283,7 +294,8 @@ export async function importSessionZip(
         tempDir,
         metadata,
         backups,
-        options?.dryRun ?? false,
+        dryRun,
+        options?.reservedIds,
       ),
     );
   } catch (error) {
@@ -304,9 +316,12 @@ function installSessions(
   metadata: Map<string, ArchiveMetadata>,
   backups: Map<string, string>,
   dryRun: boolean,
+  reservedIds?: Set<string>,
 ): ImportResult {
   const source = (id: string) => join(tempDir, "sessions", id);
-  const reserved = new Set<string>();
+  // A real import claims directories as it goes; a preview cannot, so names
+  // claimed by earlier previews of the same batch are passed in instead.
+  const reserved = reservedIds ?? new Set<string>();
   // Whichever storage is the destination, a session in the other one is a
   // conflict and is never written to.
   const inOther = (id: string) =>
@@ -400,11 +415,11 @@ function installSessions(
               { code: "EEXIST" },
             );
           }
-          if (existsSync(dir)) removeEmptyDirectory(dir);
           if (!dryRun) {
+            if (existsSync(dir)) removeEmptyDirectory(dir);
             mkdirSync(dir);
-            reserved.add(dir);
           }
+          reserved.add(dir);
           break;
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

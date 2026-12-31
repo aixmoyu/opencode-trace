@@ -12,7 +12,12 @@ import {
   estimateSessionBytes,
   type PruneCriteria,
 } from "./prune.js";
-import type { SessionMetaWithScope } from "./read.js";
+import {
+  listSessionsFromBothDirs,
+  listSessionsFromBothDirsAsync,
+  recordActivity,
+  type SessionMetaWithScope,
+} from "./read.js";
 
 let globalDir: string;
 let localDir: string;
@@ -134,15 +139,49 @@ describe("selectPruneCandidates", () => {
     expect(candidates.map((s) => s.id)).toEqual(["recent"]);
   });
 
-  it("orders sessions with no readable timestamps after dated ones for keep-last", () => {
+  it("never selects a tree whose time is unverifiable, even with --keep-last", () => {
+    // Review round 3: an unverifiable tree used to sort last, so --keep-last
+    // never protected it and the count rule then selected it. It may be the
+    // newest session, so it is kept and reported instead of ranked.
     const rows = [
       meta("undated", null as unknown as string),
       meta("older", iso(9)),
       meta("newer", iso(1)),
     ];
+    const { candidates, undated } = selectPruneCandidates(rows, { keepLast: 1 });
+    expect(candidates.map((s) => s.id)).toEqual(["older"]);
+    expect(undated).toEqual(["undated"]);
+    // It does not use up a keep-last slot: the newest dated tree is protected too.
+    expect(selectPruneCandidates(rows, { keepLast: 1 }).candidates).not.toContainEqual(
+      expect.objectContaining({ id: "newer" }),
+    );
+  });
+
+  it("--keep-last never removes a tree whose sub-session has no record time", () => {
+    // The reviewer's case: `young` recorded yesterday, its sub-session `kid`
+    // has only metadata, and `old` recorded 60 days ago. `--keep-last 1` used
+    // to delete `young` with `kid` and keep `old`.
+    const rows = [
+      meta("young", iso(1)),
+      { ...meta("kid", null as unknown as string), parentID: "young" },
+      meta("old", iso(60)),
+    ];
     const { candidates } = selectPruneCandidates(rows, { keepLast: 1 });
-    // Dated trees are protected in order of activity; the undated tree ranks last.
-    expect(candidates.map((s) => s.id)).toEqual(["older", "undated"]);
+    expect(candidates.map((s) => s.id)).not.toContain("young");
+    // `young` cannot be placed in the order, so nothing can be shown to be
+    // beyond "the newest one": nothing is selected, and `old` is reported as
+    // the tree to look at. An age filter alone does not help either, because
+    // `--keep-last 1` then protects `old` as the newest dated tree.
+    expect(candidates.map((s) => s.id)).toEqual([]);
+    expect(
+      selectPruneCandidates(rows, { keepLast: 1, olderThan: NOW - 30 * DAY }).candidates.map(
+        (s) => s.id,
+      ),
+    ).toEqual([]);
+    // Removing `old` needs a rule it provably satisfies: age alone.
+    expect(
+      selectPruneCandidates(rows, { olderThan: NOW - 30 * DAY }).candidates.map((s) => s.id),
+    ).toEqual(["old"]);
   });
 
   it("returns nothing when keep-last covers every session", () => {
@@ -311,6 +350,33 @@ describe("planPrune / pruneSessions", () => {
     expect(existsSync(join(globalDir, "child"))).toBe(true);
   });
 
+  it("--keep-last keeps the newest tree whose sub-session has no record time and says so", async () => {
+    // The reviewer's case, through the real planner: `young` recorded
+    // yesterday and its sub-session `kid` has only metadata, `old` recorded
+    // 60 days ago. `--keep-last 1` used to delete `young` with `kid`.
+    const young = session(globalDir, "young", iso(1), iso(1));
+    mkdirSync(join(globalDir, "kid"), { recursive: true });
+    writeFileSync(
+      join(globalDir, "kid", "metadata.json"),
+      JSON.stringify({ sessionId: "kid", parentID: "young" }),
+    );
+    const old = session(globalDir, "old", iso(60), iso(60));
+    const plan = await planPrune({ keepLast: 1 }, opts());
+
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped).toEqual([
+      {
+        id: "young",
+        reason: "No record timestamps; cannot place the session among the newest ones.",
+      },
+    ]);
+    const result = await pruneSessions(plan, opts());
+    expect(result).toEqual({ deleted: [], errors: [] });
+    expect(existsSync(young)).toBe(true);
+    expect(existsSync(join(globalDir, "kid"))).toBe(true);
+    expect(existsSync(old)).toBe(true);
+  });
+
   it("skips a session with an active recording reservation", async () => {
     const dir = session(globalDir, "busy", iso(40), iso(40));
     writeFileSync(join(dir, "2.pending"), String(process.pid));
@@ -352,6 +418,79 @@ describe("planPrune / pruneSessions", () => {
     await pruneSessions(plan, opts());
     expect(existsSync(join(globalDir, "a"))).toBe(false);
     expect(existsSync(join(globalDir, "b"))).toBe(true);
+  });
+});
+
+describe("record activity", () => {
+  const opts = () => ({ globalDir, localDir });
+
+  // A record without a response time is the reviewer's case: `1.json` is 60
+  // days old and `2.json` was requested today but never answered. Its request
+  // is known activity, so the session is recent and cannot be proven idle.
+  function recentUnanswered(root: string, id: string, withIndex: boolean) {
+    const dir = join(root, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "1.json"),
+      JSON.stringify({ id: 1, requestAt: iso(60), responseAt: iso(60) }),
+    );
+    writeFileSync(
+      join(dir, "2.json"),
+      JSON.stringify({ id: 2, requestAt: iso(0), responseAt: undefined }),
+    );
+    writeFileSync(join(dir, "metadata.json"), JSON.stringify({ sessionId: id }));
+    if (withIndex) {
+      writeFileSync(
+        join(dir, "timeline.ndjson"),
+        [
+          { seq: 1, requestAt: iso(60), responseAt: iso(60) },
+          { seq: 2, requestAt: iso(0), responseAt: null },
+        ]
+          .map((e) => JSON.stringify(e))
+          .join("\n") + "\n",
+      );
+    }
+    return dir;
+  }
+
+  it.each([
+    ["a record file scan", false],
+    ["the timeline index", true],
+  ])("counts an unanswered request as activity through %s", async (_name, withIndex) => {
+    const dir = recentUnanswered(globalDir, "recent", withIndex);
+    for (const rows of [
+      listSessionsFromBothDirs(opts()),
+      await listSessionsFromBothDirsAsync(opts()),
+    ]) {
+      expect(rows).toHaveLength(1);
+      expect(rows[0].updatedAt).toBe(iso(0));
+      expect(rows[0].incompleteRecords).toBe(true);
+      expect(rows[0].unreadableRecords).toBe(false);
+    }
+    // Neither rule may select it: not as old, and not as beyond the newest tree.
+    const plan = await planPrune({ olderThan: NOW - 30 * DAY }, opts());
+    expect(plan.entries).toEqual([]);
+    expect(plan.skipped.map((s) => s.id)).toEqual(["recent"]);
+    expect(plan.skipped[0].reason).toContain("no response time");
+    const byCount = await planPrune({ keepLast: 0 }, opts());
+    expect(byCount.entries).toEqual([]);
+    expect(byCount.skipped.map((s) => s.id)).toEqual(["recent"]);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("does not treat an indexed error record as incomplete", () => {
+    // An error record legitimately has no response: the index stores `null`,
+    // and its request time is the session's last known activity.
+    expect(recordActivity({ requestAt: iso(1), responseAt: null })).toEqual({
+      at: iso(1),
+      complete: true,
+    });
+    expect(recordActivity({ requestAt: iso(1), responseAt: iso(0) })).toEqual({
+      at: iso(0),
+      complete: true,
+    });
+    // A raw record that was cut off carries no response field at all.
+    expect(recordActivity({ requestAt: iso(1) })).toEqual({ at: iso(1), complete: false });
   });
 });
 

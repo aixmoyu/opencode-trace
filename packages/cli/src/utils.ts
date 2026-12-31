@@ -167,6 +167,99 @@ export function parseFlags(argv: string[]): ParsedFlags {
   return { positional, flags };
 }
 
+export interface StrictFlags {
+  /** Every option that takes a value, e.g. `to`, `on-conflict`, `keep-last`. */
+  value: readonly string[];
+  /** Allowed values for an option; any other value is refused before the command runs. */
+  choices?: Record<string, readonly string[]>;
+  /** Every option that stands alone, e.g. `yes`, `dry-run`. Also matched by `-y`. */
+  boolean: readonly string[];
+  /** Short spellings that stand for a boolean option, e.g. `{ y: "yes" }`. */
+  aliases?: Record<string, string>;
+  /** Whether bare words are accepted. Defaults to true. */
+  positional?: boolean;
+  usage: string;
+}
+
+/**
+ * Argument parser for commands that delete or move records.
+ *
+ * `parseFlags` is lenient by design: an option it does not know is dropped
+ * silently, and `--flag=value` never matches a bare flag. For a destructive
+ * command that is dangerous — `--dry-run=true` is ignored and the run goes
+ * ahead for real, and `--yes=false` reads as consent. This parser refuses
+ * anything it does not understand before the command does any work:
+ *
+ *  * a boolean option written with a value (`--yes=false`, `--dry-run=`) is an
+ *    error, whatever the value says;
+ *  * an unknown option, with or without `=`, is an error;
+ *  * a value option may be written `--keep-last 5` or `--keep-last=5`, and a
+ *    missing value is an error;
+ *  * a bare word is an error unless `positional` is enabled.
+ */
+export function parseStrictFlags(argv: readonly string[], spec: StrictFlags) {
+  const flags: Record<string, string | boolean> = {};
+  const positional: string[] = [];
+  const { value, choices = {}, boolean, aliases = {}, usage } = spec;
+  const fail = (message: string): never => {
+    throw new Error(`${message} ${usage}`);
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const eq = arg.indexOf("=");
+    const name = arg.startsWith("--") ? arg.slice(2, eq === -1 ? undefined : eq) : arg.slice(1);
+    if (arg === "-" || !arg.startsWith("-")) {
+      if (spec.positional === false) fail(`Unexpected argument: ${arg}.`);
+      positional.push(arg);
+      continue;
+    }
+    if (!arg.startsWith("--") && !aliases[arg.slice(1)]) {
+      fail(`Unknown option: ${arg}.`);
+    }
+    if (!arg.startsWith("--")) {
+      // Short boolean alias such as `-y`; it can never carry a value.
+      flags[aliases[arg.slice(1)]] = true;
+      continue;
+    }
+    if (value.includes(name)) {
+      const next = eq === -1 ? argv[i + 1] : arg.slice(eq + 1);
+      if (next === undefined || (eq === -1 && next.startsWith("-"))) {
+        fail(`Missing value for --${name}.`);
+      }
+      i += eq === -1 ? 1 : 0;
+      const allowed = choices[name];
+      if (allowed && !allowed.includes(next)) {
+        fail(`Invalid --${name} value: ${next}. Valid: ${allowed.join(", ")}.`);
+      }
+      flags[name] = next;
+      continue;
+    }
+    if (boolean.includes(name)) {
+      // The value is irrelevant: a bare option written with `=` is a mistake
+      // about the command's syntax and must stop the run.
+      if (eq !== -1) fail(`Option --${name} does not take a value (write --${name}).`);
+      flags[name] = true;
+      continue;
+    }
+    fail(`Unknown option: ${arg}.`);
+  }
+  return { flags, positional };
+}
+
+/**
+ * `parseStrictFlags` for a command's entry point: on a bad argument it prints
+ * the reason and the usage line and exits with status 1, so a destructive
+ * command never continues past a malformed option.
+ */
+export function strictFlags(argv: readonly string[], spec: StrictFlags) {
+  try {
+    return parseStrictFlags(argv, spec);
+  } catch (err) {
+    console.error(`Error: ${(err as Error).message}`);
+    process.exit(1);
+  }
+}
+
 export function findSessionTraceDir(sessionId: string): string | null {
   const location = store.sessionStorage(sessionId, GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR);
   if (location === "split") {

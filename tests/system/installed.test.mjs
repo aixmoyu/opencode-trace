@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +22,40 @@ import { gunzipSync } from "node:zlib";
 const run = promisify(execFile);
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
 const core = "@opencode-trace/core";
+
+// An isolated home with the workspace packages installed from their tarballs,
+// the way a user gets them. Installing takes a while, so it happens once, on
+// first use, and the home is removed when the process exits.
+const home = mkdtempSync(join(tmpdir(), "trace-install-"));
+const bin = join(home, "node_modules", ".bin");
+const cwd = join(home, "project");
+const traces = join(home, ".opencode-trace");
+const config = join(home, ".config", "opencode");
+const env = {
+  PATH: process.env.PATH,
+  HOME: home,
+  XDG_CONFIG_HOME: join(home, ".config"),
+  XDG_DATA_HOME: join(home, ".local", "share"),
+  XDG_CACHE_HOME: join(home, ".cache"),
+  XDG_STATE_HOME: join(home, ".local", "state"),
+  OPENCODE_TRACE_DIR: traces,
+  OPENCODE_DISABLE_MODELS_FETCH: "1",
+  OPENCODE_DISABLE_AUTOUPDATE: "1",
+  OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+};
+const cli = (...args) => run(join(bin, "opencode-trace"), args, { cwd, env, timeout: 15_000 });
+process.on("exit", () => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
+
+let installing;
+function installed() {
+  installing ??= (async () => {
+    const versions = await installPackages(home);
+    mkdirSync(cwd);
+    mkdirSync(config, { recursive: true });
+    return versions;
+  })();
+  return installing;
+}
 
 async function installPackages(dir) {
   const npm = (...args) =>
@@ -102,34 +145,13 @@ function model(file, requests) {
 }
 
 test("installed packages capture a real OpenCode tool turn and agree on its export", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "trace-install-"));
   let viewer;
   let closed;
   t.after(async () => {
     viewer?.kill();
     await closed;
-    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   });
-  const versions = await installPackages(home);
-  const bin = join(home, "node_modules", ".bin");
-  const cwd = join(home, "project");
-  const config = join(home, ".config", "opencode");
-  const traces = join(home, ".opencode-trace");
-  mkdirSync(cwd);
-  mkdirSync(config, { recursive: true });
-  const env = {
-    PATH: process.env.PATH,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_DATA_HOME: join(home, ".local", "share"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_STATE_HOME: join(home, ".local", "state"),
-    OPENCODE_TRACE_DIR: traces,
-    OPENCODE_DISABLE_MODELS_FETCH: "1",
-    OPENCODE_DISABLE_AUTOUPDATE: "1",
-    OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
-  };
-  const cli = (...args) => run(join(bin, "opencode-trace"), args, { cwd, env, timeout: 15_000 });
+  const versions = await installed();
   assert.equal(
     (await cli("--version")).stdout.trim(),
     "@opencode-trace/cli " + versions["@opencode-trace/cli"],
@@ -224,4 +246,67 @@ test("installed packages capture a real OpenCode tool turn and agree on its expo
   assert.deepEqual(await session("/otlp"), otlp);
   const spans = otlp.resourceSpans[0].scopeSpans[0].spans;
   assert.equal(spans.filter((s) => s.name === "execute_tool read").length, 1);
+});
+
+// Every file under a directory with its bytes, and every directory, so a
+// command can be shown to have changed nothing at all.
+function snapshot(root) {
+  const out = {};
+  const walk = (dir, prefix) => {
+    out[prefix] = "<dir>";
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path, prefix + name + "/");
+      else out[prefix + name] = readFileSync(path, "utf8");
+    }
+  };
+  walk(root, "");
+  return out;
+}
+
+test("installed CLI rejects a value on a flag and leaves every record in place", async () => {
+  await installed();
+  // A value on a flag that takes none is a typo to reject, never a quiet
+  // default: "--yes=false" must not confirm a deletion, and "--dry-run=true"
+  // must not perform one.
+  const record = (n) => ({
+    id: n,
+    requestAt: "2026-01-0" + n + "T00:00:00.000Z",
+    responseAt: "2026-01-0" + n + "T00:00:01.000Z",
+    request: { method: "POST", url: "http://x", headers: {}, body: null },
+    response: { status: 200, statusText: "OK", headers: {}, body: null },
+    error: null,
+  });
+  for (const id of ["ses_old", "ses_new"]) {
+    mkdirSync(join(traces, id), { recursive: true });
+    writeFileSync(
+      join(traces, id, "metadata.json"),
+      JSON.stringify({ sessionId: id, title: id, createdAt: "2026-01-01T00:00:00.000Z" }),
+    );
+    writeFileSync(join(traces, id, "1.json"), JSON.stringify(record(1)));
+  }
+  const local = join(cwd, ".opencode-trace");
+  const before = { global: snapshot(traces), exists: existsSync(local) };
+  const rejected = async (...args) => {
+    await assert.rejects(cli(...args), (error) => {
+      assert.notEqual(error.code, 0, args.join(" ") + " must fail");
+      assert.match(error.stderr, /Error: .*--\S+ does not take a value/);
+      return true;
+    });
+    assert.deepEqual(snapshot(traces), before.global, args.join(" "));
+    assert.equal(existsSync(local), before.exists, args.join(" "));
+  };
+  await rejected("prune", "--keep-last", "1", "--yes=false");
+  await rejected("delete", "ses_old", "--dry-run=true");
+  await rejected("migrate", "ses_old", "--to", "local", "--dry-run=true");
+  // The same command with the flags written properly does run. A preview may
+  // mark sessions for the viewer to re-read (a `.generation` file), but it
+  // must not add, remove or change any record or metadata file.
+  await cli("prune", "--keep-last", "1", "--dry-run");
+  const records = (tree) =>
+    Object.fromEntries(
+      Object.entries(tree).filter(([path]) => /(^|\/)\d+\.json$|metadata\.json$/.test(path)),
+    );
+  assert.deepEqual(records(snapshot(traces)), records(before.global));
+  assert.equal(existsSync(local), before.exists);
 });

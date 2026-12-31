@@ -1,12 +1,19 @@
 import { store } from "@opencode-trace/core";
 import { createInterface } from "node:readline";
-import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, findSessionTraceDir, parseFlags } from "../utils.js";
+import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, findSessionTraceDir, strictFlags } from "../utils.js";
 
 const CONFIRM_QUESTION = "Delete these sessions? [y/N] ";
 const USAGE = "Usage: delete <session-id>... [--dry-run] [--yes]";
+const OPTIONS = {
+  value: [],
+  boolean: ["dry-run", "yes"],
+  aliases: { y: "yes" },
+  positional: true,
+  usage: USAGE,
+};
 
 export async function cmdDelete(args: string[]): Promise<void> {
-  const { flags, positional } = parseFlags(args);
+  const { flags, positional } = strictFlags(args, OPTIONS);
   const ids = [...new Set(positional)];
   if (!ids.length) {
     console.error(`Error: Specify at least one session ID. ${USAGE}`);

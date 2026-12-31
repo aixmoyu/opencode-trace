@@ -86,12 +86,15 @@ describe("cmdImport", () => {
 
     // The plan is produced by the store, so the store must be told it is a
     // dry run and must never write.
-    expect(importMock).toHaveBeenCalledWith(expect.anything(), {
-      traceDir: LOCAL_TRACE_DIR,
-      otherDir: GLOBAL_TRACE_DIR,
-      conflictStrategy: "prompt",
-      dryRun: true,
-    });
+    expect(importMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        traceDir: LOCAL_TRACE_DIR,
+        otherDir: GLOBAL_TRACE_DIR,
+        conflictStrategy: "prompt",
+        dryRun: true,
+      }),
+    );
     const output = logSpy.mock.calls.map((c: unknown[]) => String(c[0]));
     expect(output).toContain("ses_b -> ses_b-imported  (1 requests, rename)");
     expect(output).toContain(
@@ -99,6 +102,22 @@ describe("cmdImport", () => {
     );
     expect(output.join("\n")).not.toMatch(/^Imported /m);
     expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it("previews several files against the names the earlier ones would claim", async () => {
+    // Two archives holding the same session. In a real batch the first has
+    // claimed the name by the time the second is imported, so the second is
+    // renamed; the preview of the batch must say the same thing.
+    importMock.mockResolvedValue({ status: "success", dryRun: true, importedSessions: [] });
+    // (The same path twice would be one file: the command imports a file once.)
+    await cmdImport([zip("a.zip"), zip("b.zip"), "--dry-run", "--on-conflict", "rename"]);
+    expect(importMock).toHaveBeenCalledTimes(2);
+    const options = importMock.mock.calls.map(
+      (call: unknown[]) => call[1] as { reservedIds?: Set<string> },
+    );
+    const reserved = options.map((o: { reservedIds?: Set<string> }) => o.reservedIds);
+    expect(reserved[0]).toBeInstanceOf(Set);
+    expect(reserved[1]).toBe(reserved[0]);
   });
 
   it("without --dry-run the store performs the import", async () => {
@@ -126,12 +145,15 @@ describe("cmdImport", () => {
       ],
     });
     await expect(cmdImport([file])).rejects.toThrow("exit_1");
-    expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
-      traceDir: GLOBAL_TRACE_DIR,
-      otherDir: LOCAL_TRACE_DIR,
-      conflictStrategy: "prompt",
-      dryRun: false,
-    });
+    expect(importMock).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      expect.objectContaining({
+        traceDir: GLOBAL_TRACE_DIR,
+        otherDir: LOCAL_TRACE_DIR,
+        conflictStrategy: "prompt",
+        dryRun: false,
+      }),
+    );
     expect(logSpy).toHaveBeenCalledWith("Conflicting sessions (nothing was imported):");
     expect(logSpy).toHaveBeenCalledWith(
       "  ses_dup  existing: 3 requests since 2026-01-01T00:00:00.000Z; archive: 5 requests from 2025-01-01T00:00:00.000Z",
@@ -151,12 +173,15 @@ describe("cmdImport", () => {
       ],
     });
     await cmdImport([file, "--on-conflict", "rename"]);
-    expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
-      traceDir: GLOBAL_TRACE_DIR,
-      otherDir: LOCAL_TRACE_DIR,
-      conflictStrategy: "rename",
-      dryRun: false,
-    });
+    expect(importMock).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      expect.objectContaining({
+        traceDir: GLOBAL_TRACE_DIR,
+        otherDir: LOCAL_TRACE_DIR,
+        conflictStrategy: "rename",
+        dryRun: false,
+      }),
+    );
     expect(logSpy).toHaveBeenCalledWith("ses_a  (4 requests, none)");
     expect(logSpy).toHaveBeenCalledWith("ses_dup -> ses_dup-1  (2 requests, rename)");
     expect(logSpy).toHaveBeenCalledWith("Imported 2 sessions.");
@@ -166,12 +191,15 @@ describe("cmdImport", () => {
     const file = zip();
     importMock.mockResolvedValue({ status: "success", importedSessions: [] });
     await cmdImport([file, "--to", "local"]);
-    expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
-      traceDir: LOCAL_TRACE_DIR,
-      otherDir: GLOBAL_TRACE_DIR,
-      conflictStrategy: "prompt",
-      dryRun: false,
-    });
+    expect(importMock).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      expect.objectContaining({
+        traceDir: LOCAL_TRACE_DIR,
+        otherDir: GLOBAL_TRACE_DIR,
+        conflictStrategy: "prompt",
+        dryRun: false,
+      }),
+    );
     expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions to project storage.");
   });
 
@@ -179,12 +207,15 @@ describe("cmdImport", () => {
     const file = zip();
     importMock.mockResolvedValue({ status: "success", importedSessions: [] });
     await cmdImport([file, "--to", "global"]);
-    expect(importMock).toHaveBeenCalledWith(expect.any(Buffer), {
-      traceDir: GLOBAL_TRACE_DIR,
-      otherDir: LOCAL_TRACE_DIR,
-      conflictStrategy: "prompt",
-      dryRun: false,
-    });
+    expect(importMock).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      expect.objectContaining({
+        traceDir: GLOBAL_TRACE_DIR,
+        otherDir: LOCAL_TRACE_DIR,
+        conflictStrategy: "prompt",
+        dryRun: false,
+      }),
+    );
     expect(logSpy).toHaveBeenCalledWith("Imported 0 sessions.");
   });
 

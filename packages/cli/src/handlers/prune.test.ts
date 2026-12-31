@@ -235,6 +235,20 @@ describe("cmdPrune", () => {
     expect(pruneSessionsMock).not.toHaveBeenCalled();
   });
 
+  it("--yes=false is not consent and never reaches a plan", async () => {
+    // Review round 3: the private parser cut the option at `=` and read the
+    // bare `--yes`, so an explicit "no" deleted the sessions.
+    for (const arg of ["--yes=false", "--yes=true", "--dry-run=true", "--dry-run="]) {
+      vi.clearAllMocks();
+      await expect(cmdPrune(["--older-than", "30d", arg, "--yes"])).rejects.toThrow("exit_1");
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Option --${arg.slice(2, arg.indexOf("="))} does not take a value`),
+      );
+    }
+    expect(planPruneMock).not.toHaveBeenCalled();
+    expect(pruneSessionsMock).not.toHaveBeenCalled();
+  });
+
   it("deletes with --yes and reports the result", async () => {
     planPruneMock.mockResolvedValue(plan([{ id: "old", reason: "older-than" }]));
     pruneSessionsMock.mockResolvedValue({

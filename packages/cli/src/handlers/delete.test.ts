@@ -109,6 +109,27 @@ describe("cmdDelete", () => {
     expect(deleteSessionMock).not.toHaveBeenCalled();
   });
 
+  it("refuses a value on a bare option before touching any record", async () => {
+    // Review round 3: `delete s --dry-run=true` used to delete s, because the
+    // lenient parser dropped the unknown spelling and ran for real.
+    for (const arg of [
+      "--dry-run=true",
+      "--dry-run=",
+      "--yes=false",
+      "--yes=true",
+      "--force",
+      "--force=1",
+    ]) {
+      vi.clearAllMocks();
+      await expect(cmdDelete(["ses_old", arg, "--yes"])).rejects.toThrow("exit_1");
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^Error: (Option --|Unknown option)/),
+      );
+    }
+    expect(deleteSessionMock).not.toHaveBeenCalled();
+    expect(membersMock).not.toHaveBeenCalled();
+  });
+
   it("plans with expected revisions and deletes with --yes", async () => {
     await cmdDelete(["ses_old", "--yes"]);
     expect(membersMock).toHaveBeenCalledWith(

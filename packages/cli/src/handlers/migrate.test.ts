@@ -89,6 +89,20 @@ describe("cmdMigrate", () => {
     ]);
   });
 
+  it("refuses a value on a bare option before planning or moving", async () => {
+    // Review round 3: `migrate s --to local --dry-run=true` used to move the
+    // records, because the lenient parser dropped the unknown spelling.
+    for (const arg of ["--dry-run=true", "--dry-run=", "--yes=false", "--force"]) {
+      vi.clearAllMocks();
+      await expect(cmdMigrate(["ses_a", "--to", "local", arg, "--yes"])).rejects.toThrow("exit");
+      expect(err).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^Error: (Option --|Unknown option)/),
+      );
+    }
+    expect(store.planMigration).not.toHaveBeenCalled();
+    expect(store.migrateSession).not.toHaveBeenCalled();
+  });
+
   it("prints the metadata merge decisions in the plan", async () => {
     vi.mocked(store.planMigration).mockReturnValue(
       plan({

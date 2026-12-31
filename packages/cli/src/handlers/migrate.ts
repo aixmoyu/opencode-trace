@@ -1,14 +1,22 @@
 import { store } from "@opencode-trace/core";
 import { createInterface } from "node:readline";
-import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, parseFlags, formatBytes } from "../utils.js";
+import { GLOBAL_TRACE_DIR, LOCAL_TRACE_DIR, strictFlags, formatBytes } from "../utils.js";
+
+const USAGE = "Usage: migrate <session-id> --to global|local [--dry-run] [--yes]";
+const OPTIONS = {
+  value: ["to"],
+  choices: { to: ["global", "local"] },
+  boolean: ["dry-run", "yes"],
+  aliases: { y: "yes" },
+  positional: true,
+  usage: USAGE,
+};
 
 export async function cmdMigrate(args: string[]): Promise<void> {
-  const { flags, positional } = parseFlags(args);
+  const { flags, positional } = strictFlags(args, OPTIONS);
   const id = positional[0];
   if (!id) {
-    console.error(
-      "Error: Specify a session ID. Usage: migrate <session-id> --to global|local [--dry-run] [--yes]",
-    );
+    console.error(`Error: Specify a session ID. ${USAGE}`);
     process.exit(1);
   }
   const target = flags.to;
