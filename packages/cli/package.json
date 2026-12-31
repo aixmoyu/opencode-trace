@@ -1,6 +1,6 @@
 {
   "name": "@opencode-trace/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "CLI tool for opencode-trace",
   "bin": {
@@ -18,7 +18,7 @@
     "clean": "node ../../scripts/clean.mjs"
   },
   "dependencies": {
-    "@opencode-trace/core": "0.1.0",
+    "@opencode-trace/core": "0.2.0",
     "adm-zip": "^0.5.17",
     "archiver": "^7.0.0",
     "marked": "^18.0.0"

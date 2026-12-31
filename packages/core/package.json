@@ -1,6 +1,6 @@
 {
   "name": "@opencode-trace/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Core functionality for opencode-trace",
   "main": "./dist/index.js",
